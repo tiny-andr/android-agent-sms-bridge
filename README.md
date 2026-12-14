@@ -35,13 +35,14 @@ client changes. Both apps update themselves from this repository's releases.
 - the main screen shows the endpoint, e.g. `https://192.168.1.100:8787`
 - the pairing screen shows a 6-digit code (**valid 5 minutes, one-time**)
 
-**② On the agent side** — pair once
+**② On the agent side** — pair once (pass the certificate fingerprint from the phone's Pairing screen)
 
 ```powershell
-python mcp\smsctl.py pair --url https://192.168.1.100:8787 --code 123456 --name my-agent
+python mcp\smsctl.py pair --url https://192.168.1.100:8787 --code 123456 --name my-agent --fingerprint "AA:BB:CC:..."
 ```
 
 Credentials are written to `mcp\.smsbridge.json` (git-ignored); every later request is HMAC-signed.
+Without `--fingerprint` the command only prints the fingerprint the host presents; compare it with the phone's Pairing screen and run again with `--fingerprint <value>`.
 
 **③ Verify**
 
@@ -113,10 +114,10 @@ gradle assembleDebug       # -> app/build/outputs/apk/debug/app-debug.apk
 
 ## Security model
 
-- **Transport is TLS.** The app serves HTTPS with a self-signed certificate. The agent trusts it on
-  first pair (TOFU): the certificate is fetched and pinned automatically, then strictly verified —
-  no file copying, no CA needed. A device on the same Wi-Fi cannot read SMS bodies or pairing tokens
-  from a packet capture.
+- **Transport is TLS.** The app serves HTTPS with a self-signed certificate. The agent pairs against
+  the SHA-256 fingerprint shown on the phone's Pairing screen (`--fingerprint`), and every request
+  after that is strictly verified against the pinned certificate — no file copying, no CA needed.
+  A device on the same Wi-Fi cannot read SMS bodies or pairing tokens from a packet capture.
   Known limit: the private key ships inside the APK, so someone who also decompiles the APK could
   decrypt. That trade-off buys zero-config HTTPS for a self-hosted tool.
 - Every agent gets its own token (32 random bytes); requests are HMAC-SHA256 signed with a ±5 minute

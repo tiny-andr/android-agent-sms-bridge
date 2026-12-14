@@ -16,6 +16,14 @@
 //!     written with `fs.writeFileSync(filePath, ..., 'utf8')`;
 //!   · `{"saved": true, "filePath": <path>, "count": <data rows>}`.
 //!
+//! # Formula neutralisation (not in the old JS code)
+//!
+//! A cell whose text begins with `=`, `+`, `-` or `@` (leading whitespace,
+//! control characters and a tab / CR count too) is evaluated as a formula by
+//! Excel / LibreOffice, and an SMS sender controls body, address and carrier.
+//! Such a cell gets a leading apostrophe before it is quoted, so a spreadsheet
+//! shows it as text: `"=1+1"` is exported as `"'=1+1"`.
+//!
 //! # Timestamp column
 //!
 //! The old code formatted the date with
@@ -136,7 +144,7 @@ pub fn render_csv(rows: &[Value], lang: &str) -> String {
         lines.push(
             fields
                 .iter()
-                .map(|value| quote(value))
+                .map(|value| quote(&guard_formula(value)))
                 .collect::<Vec<_>>()
                 .join(","),
         );
@@ -173,6 +181,28 @@ fn quote(value: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// True when a spreadsheet would read this cell as a formula.
+///
+/// Excel and LibreOffice ignore leading whitespace and control characters, so
+/// the first character after them decides. A leading tab or CR is itself on
+/// the OWASP list of dangerous leading characters.
+fn looks_like_formula(value: &str) -> bool {
+    if matches!(value.chars().next(), Some('\t' | '\r' | '\n')) {
+        return true;
+    }
+    let rest = value.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+    matches!(rest.chars().next(), Some('=' | '+' | '-' | '@'))
+}
+
+/// Prefix an apostrophe so a formula-looking cell is shown as text.
+fn guard_formula(value: &str) -> String {
+    if looks_like_formula(value) {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    }
 }
 
 /// `String(row[key] ?? '')` — JS scalar stringification.
@@ -466,6 +496,70 @@ mod tests {
         );
         // The old writer never rewrote newlines, they stay raw inside the quotes.
         assert!(body.ends_with("\"line1\nline2\""), "body field: {body}");
+    }
+
+    #[test]
+    fn formula_prefixes_are_neutralised_with_an_apostrophe() {
+        let _guard = lang_guard();
+        for (payload, expected) in [
+            ("=HYPERLINK(\"http://x\")", "'=HYPERLINK"),
+            ("=1+1", "'=1+1"),
+            ("+cmd|' /C calc'!A0", "'+cmd"),
+            ("-2+3", "'-2+3"),
+            ("@SUM(1+1)*cmd|' /C calc'!A0", "'@SUM"),
+        ] {
+            let rows = vec![msg(0, "inbox", "10086", 0, "", payload)];
+            let csv = render_csv(&rows, "en");
+            let body = line(&csv, 1);
+            assert!(
+                body.contains(&format!("\"{expected}")),
+                "body {payload:?} must be quoted with a leading apostrophe: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn formula_guard_applies_after_leading_whitespace_and_control_chars() {
+        let _guard = lang_guard();
+        for payload in ["  =1+1", "\u{000b}=1+1", "\t=1+1", "\tfoo", "\r=1+1"] {
+            let rows = vec![msg(0, "inbox", "10086", 0, "", payload)];
+            let csv = render_csv(&rows, "en");
+            let body = line(&csv, 1);
+            let field_start = body.rfind("\",\"");
+            assert!(field_start.is_some());
+            let cell = &body[field_start.unwrap() + 3..body.len() - 1];
+            assert!(cell.starts_with('\''), "{payload:?} must be guarded: {cell:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_fields_are_untouched_by_the_formula_guard() {
+        let _guard = lang_guard();
+        let rows = vec![msg(0, "inbox", "+8613800138000", 0, "中国移动", "验证码 123456")];
+        let csv = render_csv(&rows, "en");
+        let body = line(&csv, 1);
+        // A phone number in international form starts with "+" — Excel would
+        // take "+861..." for a formula, so it is neutralised too (the text is
+        // unchanged otherwise). Plain numbers and words are left alone.
+        assert!(body.contains("\"'+8613800138000\""));
+        let plain = render_csv(&[msg(0, "inbox", "10086", 0, "China Mobile", "hello")], "en");
+        let plain_body = line(&plain, 1);
+        assert!(plain_body.contains("\"10086\""));
+        assert!(!plain_body.contains("'"));
+        assert!(plain_body.contains("\"hello\""));
+        // An empty field, a normal date, a direction and a slot 0/1 stay as-is.
+        assert!(plain_body.contains("\"0\""));
+        assert!(plain_body.contains("\"In\""));
+    }
+
+    #[test]
+    fn the_formula_check_itself() {
+        for value in ["=1", "+1", "-1", "@x", " =1", "\t=1", "\r=1", "\u{0001}=1"] {
+            assert!(looks_like_formula(value), "{value:?} must be seen as a formula");
+        }
+        for value in ["", "1", "abc", "10086", "验证码 123456", "(=1)", "a=b", "less + more"] {
+            assert!(!looks_like_formula(value), "{value:?} must not be guarded");
+        }
     }
 
     #[test]

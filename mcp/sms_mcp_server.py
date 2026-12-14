@@ -129,13 +129,22 @@ def sms_stats(days: int = 7) -> str:
 
 
 @mcp.tool()
-def sms_pair(url: str, code: str, name: str = "mcp-agent") -> str:
+def sms_pair(url: str, code: str, name: str = "mcp-agent", fingerprint: str = "") -> str:
     """Pair with the phone using the 6-digit code shown on its Pairing screen.
+
+    Args:
+        url: base URL of the phone, e.g. https://192.168.1.100:8787.
+        code: the 6-digit code shown on the phone.
+        name: how this agent is labelled on the phone.
+        fingerprint: the certificate SHA-256 shown under “证书指纹” on the phone's
+            Pairing screen. Required: if it is empty the call only reports the
+            fingerprint the answering host presents and pairs nothing, so the
+            code and the token it buys can never go to an impostor.
 
     Saves credentials to .smsbridge.json next to this script.
     """
     try:
-        creds = do_pair(url, code, name)
+        creds = do_pair(url, code, name, fingerprint=fingerprint or None)
         return _dump({"ok": True, "client_id": creds.client_id, "base_url": creds.base_url})
     except Exception as e:  # noqa: BLE001
         return _dump({"ok": False, "error": str(e)})

@@ -33,10 +33,11 @@ This writes `keystore/server.p12`, copies it into the app assets, and exports
 reads the repo decrypt captured traffic, which defeats TLS entirely.
 
 **What this means for your build:** the generated certificate is baked into
-*your* APK, and that is all you need — the first `pair` call from any client
-fetches the certificate and pins it automatically (TOFU). `gen_cert.py` also
-exports `mcp/smsbridge-cert.pem` in case you prefer to pre-pin it, but no client
-depends on that file existing.
+*your* APK. The Python client (`mcp/smsctl.py pair`) requires the certificate
+fingerprint shown on the phone's Pairing screen (`--fingerprint`); it only pins
+the certificate after the answering host's SHA-256 matches the value you pass.
+`gen_cert.py` also exports `mcp/smsbridge-cert.pem`, which the client uses when
+already pinned.
 
 The build fails with a clear message if the keystore is missing, so you cannot
 accidentally ship an app that crashes on service start.

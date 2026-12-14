@@ -96,7 +96,7 @@ def main() -> int:
     print(f"wrote {PEM}")
     print()
     print("mcp/smsbridge-cert.pem now matches THIS build's certificate.")
-    print("Optional: clients pin it automatically on first pair anyway (TOFU).")
+    print("Pair with: smsctl.py pair ... --fingerprint <the fingerprint shown on the phone's Pairing screen>.")
     return 0
 
 

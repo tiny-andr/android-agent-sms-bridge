@@ -33,13 +33,14 @@
 - 主界面显示接口地址，例如 `https://192.168.1.100:8787`
 - 配对页显示 6 位码（**5 分钟有效、一次性**）
 
-**② Agent 端配对**（只做一次）
+**② Agent 端配对**（只做一次，--fingerprint 填手机配对页上显示的「证书指纹」）
 
 ```powershell
-python mcp\smsctl.py pair --url https://192.168.1.100:8787 --code 123456 --name my-agent
+python mcp\smsctl.py pair --url https://192.168.1.100:8787 --code 123456 --name my-agent --fingerprint "AA:BB:CC:..."
 ```
 
 凭据写入 `mcp\.smsbridge.json`（已 gitignore），之后所有请求自动带 HMAC 签名。
+不带 `--fingerprint` 时只会打印对方出示的指纹、不会配对：拿它和手机配对页上的值对一遍，再带上 `--fingerprint <值>` 重跑。
 
 **③ 验证**
 
@@ -104,8 +105,9 @@ gradle assembleDebug       # -> app/build/outputs/apk/debug/app-debug.apk
 
 ## 安全模型
 
-- **传输层是 TLS**：App 用自签证书提供 HTTPS，Agent 首次配对时自动抓取并固定该证书（TOFU），
-  之后每次请求严格校验 —— 不用拷文件、不需要 CA。同一 WiFi 下的设备抓包也读不到短信正文和配对 token。
+- **传输层是 TLS**：App 用自签证书提供 HTTPS，Agent 配对时必须带上手机配对页显示的 SHA-256 指纹
+  （`--fingerprint`），指纹不符就不发配对码；配对成功后该证书被固定，之后每次请求严格校验 ——
+  不用拷文件、不需要 CA。同一 WiFi 下的设备抓包也读不到短信正文和配对 token。
   已知局限：私钥打包在 APK 内，能反编译 APK 的人仍可解密 —— 这是自托管工具换取零配置 HTTPS 的取舍。
 - 每个 Agent 独立 token（32 字节随机），HMAC-SHA256 签名 + ±5 分钟时间窗 + nonce 防重放
 - 手机端硬上限：最大可查天数、单次条数、限流、屏蔽号码 —— Agent 改不了

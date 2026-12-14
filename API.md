@@ -5,11 +5,11 @@ Base URL: `https://<phone-ip>:8787`
 Transport is **TLS with a self-signed certificate**. The server does not speak
 plain HTTP at all.
 
-There is no CA for a LAN IP, so clients trust the device on first use (TOFU): the
-first `pair` call fetches the certificate, stores it locally, and every later
-request is verified against it. The SHA-256 fingerprint is shown on the phone's
-pairing screen for manual comparison, and `pair --fingerprint <hex>` forces the
-check.
+There is no CA for a LAN IP, so the phone's certificate is pinned by its SHA-256:
+the value shown on the phone's pairing screen. `pair --fingerprint <hex>` takes
+that value; the pairing code is only sent when the answering host presents a
+certificate with exactly that fingerprint. On success the certificate is stored
+locally and every later request is verified against it.
 
 ## 鉴权
 

@@ -18,14 +18,28 @@ import java.security.MessageDigest
  *
  * The SHA-256 comes from the release metadata, so a mirror can only serve a
  * byte-identical file; a mismatch is deleted and the next mirror is tried.
+ * A release whose APK has no digest is refused (fail closed): every source but
+ * GitHub itself is a third-party mirror, and the size check proves nothing.
  */
 class UpdateManager(private val context: Context) {
 
-    data class Asset(val name: String, val size: Long, val sha256: String, val url: String)
+    data class Asset(val name: String, val size: Long, val sha256: String, val url: String) {
+        companion object {
+            /**
+             * Release digests are `sha256:<64 hex>`; anything else (absent,
+             * truncated, non-hex) leaves nothing to verify the APK against.
+             */
+            fun isVerifiable(sha256: String): Boolean =
+                sha256.length == 64 && sha256.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }
+        }
+    }
 
     data class Release(val version: String, val notes: String, val asset: Asset)
 
     data class Outcome(val release: Release?, val error: String?)
+
+    /** True when [asset] carries a usable published SHA-256 (64 hex digits). */
+    private fun verifiable(asset: Asset): Boolean = Asset.isVerifiable(asset.sha256)
 
     private val sp = context.getSharedPreferences("smsbridge_update", Context.MODE_PRIVATE)
 
@@ -65,6 +79,9 @@ class UpdateManager(private val context: Context) {
                 }
             }
             val asset = picked ?: return Outcome(null, "这个版本没有 APK 附件")
+            // No digest = nothing to verify the mirrored bytes against, so the
+            // update is withheld instead of installed unverified.
+            if (!verifiable(asset)) return Outcome(null, missingDigestMessage(tag))
             Outcome(Release(tag, json.optString("body", ""), asset), null)
         } catch (t: Throwable) {
             Log.w(TAG, "check failed: ${t.message}")
@@ -75,6 +92,8 @@ class UpdateManager(private val context: Context) {
     /** Downloads [asset], trying every mirror in turn. Returns the verified file. */
     fun download(asset: Asset, onProgress: (Int, Int) -> Unit): File {
         val target = File(dir(), "update.apk")
+        // Fail closed before touching the network.
+        if (!verifiable(asset)) throw IllegalStateException(missingDigestMessage(asset.name))
         var lastError: Throwable? = null
         for (prefix in SOURCES) {
             val url = prefix + asset.url
@@ -106,7 +125,10 @@ class UpdateManager(private val context: Context) {
                 if (asset.size > 0 && target.length() != asset.size) {
                     throw IllegalStateException("大小不符 ${target.length()}/${asset.size}")
                 }
-                if (asset.sha256.isNotEmpty() && !sha256(target).equals(asset.sha256, ignoreCase = true)) {
+                if (!verifiable(asset)) {
+                    throw IllegalStateException(missingDigestMessage(asset.name))
+                }
+                if (!sha256(target).equals(asset.sha256, ignoreCase = true)) {
                     throw IllegalStateException("SHA-256 不匹配")
                 }
                 return target
@@ -117,6 +139,9 @@ class UpdateManager(private val context: Context) {
         }
         throw IllegalStateException(lastError?.message ?: "下载失败")
     }
+
+    private fun missingDigestMessage(version: String): String =
+        "已暂缓更新到 $version：该版本没有发布 SHA-256 摘要，无法确认下载内容未被替换。请到 $RELEASES_PAGE 手动下载。"
 
     fun canInstall(): Boolean =
         context.packageManager.canRequestPackageInstalls()
@@ -183,6 +208,8 @@ class UpdateManager(private val context: Context) {
             "https://api.github.com/repos/tiny-andr/android-agent-sms-bridge/releases/latest"
         private const val CHECK_INTERVAL_MS = 6 * 3600_000L
         private const val KEY_LAST_CHECK = "lastCheck"
+        private const val RELEASES_PAGE =
+            "https://github.com/tiny-andr/android-agent-sms-bridge/releases"
 
         /** Empty prefix = GitHub direct; the rest are public mainland mirrors. */
         private val SOURCES = listOf(

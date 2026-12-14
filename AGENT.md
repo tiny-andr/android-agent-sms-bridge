@@ -15,9 +15,19 @@ You need network reachability from your machine to `https://<phone-ip>:8787`.
 
 ## 1. Pair once
 
+The phone's Pairing screen shows a **certificate fingerprint** (证书指纹) next to
+the 6-digit code. Say both:
+
 ```bash
-python mcp/smsctl.py pair --url https://<phone-ip>:8787 --code <code> --name <your-agent-name>
+python mcp/smsctl.py pair --url https://<phone-ip>:8787 --code <code> --name <your-agent-name> \
+    --fingerprint "AA:BB:CC:..."
 ```
+
+If `--fingerprint` is left out, the command pairs nothing: it only prints the
+SHA-256 the host at that URL presents. Read it, compare it with the value on the
+phone's Pairing screen, then run the command again with `--fingerprint <that
+value>`. The 6-digit code and the token it buys are never sent to a host whose
+certificate does not match.
 
 Credentials land in `mcp/.smsbridge.json` (git-ignored). By hand:
 
@@ -30,24 +40,16 @@ POST /v1/pair
 
 The token is shown **once**. Never log it, never commit it.
 
-### HTTPS only — trust on first use
+### HTTPS only — pin the phone's certificate
 
 The phone does not speak plain HTTP. It presents a self-signed certificate, and
 there is no CA to buy for a LAN IP.
 
-You do not have to copy any file: the **first `pair` call** fetches the
-certificate, saves it as `mcp/smsbridge-cert.pem`, and from then on every request
-is strictly verified against it (TOFU — trust on first use).
-
-```
-$ python smsctl.py pair --url https://<phone-ip>:8787 --code <code>
-[pair] pinned certificate sha256 = 1D 96 B0 E7 ...
-[pair] same value is shown on the phone's Pairing screen — compare if you want
-```
-
-Compare that fingerprint with the one on the phone if you want to rule out a
-man-in-the-middle on the very first connection. `--fingerprint <hex>` forces the
-check.
+The first successful `pair` saves that certificate as `mcp/smsbridge-cert.pem`;
+from then on every request is strictly verified against it (certificate
+pinning). The fingerprint you pass with `--fingerprint` is the one you read off
+the phone: a certificate that does not hash to exactly that value is refused
+before the pairing code is sent.
 
 ## 2. Sign every request
 

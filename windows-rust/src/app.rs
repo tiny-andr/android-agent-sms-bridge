@@ -1000,15 +1000,31 @@ pub fn run_update_check(app: &AppHandle) -> Value {
 
     match found {
         Some(found) => {
+            let verifiable = crate::updater::asset_is_verifiable(&found.asset);
             let mut update = state.update.lock().unwrap();
-            *update = UpdateState {
-                available: true,
-                version: found.version.clone(),
-                notes: found.notes.clone(),
-                ..Default::default()
+            // A release whose installer has no published digest cannot be
+            // verified once it comes off a mirror, so it is not offered at all:
+            // surface the reason instead of a broken "update available" button.
+            *update = if verifiable {
+                UpdateState {
+                    available: true,
+                    version: found.version.clone(),
+                    notes: found.notes.clone(),
+                    ..Default::default()
+                }
+            } else {
+                UpdateState {
+                    available: false,
+                    error: crate::updater::missing_digest_message(&found.version),
+                    ..Default::default()
+                }
             };
             drop(update);
-            *state.update_asset.lock().unwrap() = Some(found.asset);
+            *state.update_asset.lock().unwrap() = if verifiable {
+                Some(found.asset)
+            } else {
+                None
+            };
         }
         None => {
             let mut update = state.update.lock().unwrap();

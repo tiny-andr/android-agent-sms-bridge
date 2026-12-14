@@ -3,6 +3,8 @@
 
 Examples:
     python smsctl.py pair --url https://192.168.1.100:8787 --code 123456 --name my-agent
+    python smsctl.py pair --url https://192.168.1.100:8787 --code 123456 \\
+        --fingerprint "AA:BB:CC:…"   # the value shown on the phone's Pairing screen
     python smsctl.py health
     python smsctl.py search --days 3 --address 10086 --limit 20
     python smsctl.py otp --address 10086 --days 1
@@ -65,6 +67,11 @@ def main() -> int:
     p.add_argument("--url", default=DEFAULT_URL)
     p.add_argument("--code", required=True, help="6-digit code shown on the phone")
     p.add_argument("--name", default="agent")
+    p.add_argument(
+        "--fingerprint",
+        help="certificate SHA-256 shown under “证书指纹” on the phone's Pairing screen; "
+             "the pairing code is only sent when the answering host matches it",
+    )
 
     sub.add_parser("health", help="bridge / battery / sims")
 
@@ -103,7 +110,7 @@ def main() -> int:
                 print("ERROR: --url is required, e.g. --url https://192.168.1.100:8787",
                       file=sys.stderr)
                 return 2
-            creds = pair(args.url, args.code, args.name)
+            creds = pair(args.url, args.code, args.name, fingerprint=args.fingerprint)
             print(f"paired: client_id={creds.client_id}")
             print(f"config saved to .smsbridge.json (base_url={creds.base_url})")
             return 0

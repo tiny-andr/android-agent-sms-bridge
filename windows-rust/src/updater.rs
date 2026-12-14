@@ -3,8 +3,11 @@
 //!
 //! The GitHub release is both the version manifest and the trust anchor: its
 //! `digest` field carries the SHA-256 of every asset, so a mirror can only ever
-//! serve a byte-identical installer. Mirrors are tried in order for the
-//! download only; nothing about the version check is delegated to them.
+//! serve a byte-identical installer. A release whose installer has no digest is
+//! not offered at all (fail closed): bytes fetched from a mirror have no other
+//! origin to answer to, and the size alone authenticates nothing. Mirrors are
+//! tried in order for the download only; nothing about the version check is
+//! delegated to them.
 //!
 //! Unlike the LAN client (`smsbridge`), the GitHub API and the public mirrors
 //! live outside the LAN, so this module's HTTP agent is allowed to pick up the
@@ -17,7 +20,8 @@
 //!   · asset: first name matching `^Windows-SMS-Bridge-Setup-.*\.exe$`
 //!   · download: 5 sources in order, 15 s connect timeout, full fall-through,
 //!     partial file deleted at the start of every attempt, size + SHA-256
-//!     verified before the file is accepted
+//!     verified before the file is accepted; an empty digest refuses the
+//!     download instead of accepting it unverified
 //!   · install: detached `cmd.exe /c` that waits 2 s, runs the NSIS installer
 //!     silently, then reopens the app; the caller then quits the process.
 
@@ -31,6 +35,8 @@ use sha2::{Digest, Sha256};
 
 /// GitHub release API used as the version manifest.
 const API: &str = "https://api.github.com/repos/tiny-andr/android-agent-sms-bridge/releases/latest";
+/// Release page, linked from the error shown when a release has no digest.
+const RELEASES_PAGE: &str = "https://github.com/tiny-andr/android-agent-sms-bridge/releases";
 /// Asset name pattern: `^Windows-SMS-Bridge-Setup-.*\.exe$` (no regex dependency).
 const ASSET_PREFIX: &str = "Windows-SMS-Bridge-Setup-";
 const ASSET_SUFFIX: &str = ".exe";
@@ -238,6 +244,23 @@ pub fn check(current_version: &str) -> Result<Option<FoundUpdate>, String> {
     }))
 }
 
+/// True when the found asset carries a usable SHA-256 (64 hex digits).
+///
+/// Everything downloaded here can come from one of the public mirrors, so the
+/// release digest is the only value that authenticates those bytes. Without it
+/// there is nothing to compare against and the download must not happen.
+pub fn asset_is_verifiable(asset: &UpdateAsset) -> bool {
+    asset.sha256.len() == 64 && asset.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The message shown when a release has an installer but no digest.
+pub fn missing_digest_message(version: &str) -> String {
+    format!(
+        "更新到 {version} 已暂缓：该版本的安装包没有发布 SHA-256 摘要，无法确认下载内容是否被替换。\
+请到 {RELEASES_PAGE} 手动下载。"
+    )
+}
+
 /// Download the installer into `dir`, falling through the mirror list on any
 /// failure. Returns the path of the verified file.
 pub fn download(
@@ -245,6 +268,11 @@ pub fn download(
     dir: &Path,
     mut on_progress: impl FnMut(u64, u64),
 ) -> Result<PathBuf, String> {
+    // Fail closed before touching the network: an installer that cannot be
+    // checked against a published digest is never written to disk.
+    if !asset_is_verifiable(asset) {
+        return Err(missing_digest_message(&asset.name));
+    }
     fs::create_dir_all(dir).map_err(|e| format!("create_dir_all {}: {e}", dir.display()))?;
     let target = dir.join(&asset.name);
     let agent = download_agent();
@@ -313,11 +341,14 @@ fn attempt_download(
     if asset.size > 0 && size != asset.size {
         return Err(format!("size {size}/{}", asset.size));
     }
-    if !asset.sha256.is_empty() {
-        let got = sha256_file(target)?;
-        if !got.eq_ignore_ascii_case(&asset.sha256) {
-            return Err("sha256 mismatch".to_string());
-        }
+    // download() already refused an empty digest; keep the check here too so a
+    // direct caller can never accept unverified bytes.
+    if !asset_is_verifiable(asset) {
+        return Err(missing_digest_message(&asset.name));
+    }
+    let got = sha256_file(target)?;
+    if !got.eq_ignore_ascii_case(&asset.sha256) {
+        return Err("sha256 mismatch".to_string());
     }
     Ok(())
 }
@@ -424,6 +455,44 @@ mod tests {
         assert_eq!(digest_sha256("md5:abc"), "");
         assert_eq!(digest_sha256(""), "");
         assert_eq!(digest_sha256("SHA256:abc"), "");
+    }
+
+    #[test]
+    fn an_asset_without_a_digest_is_not_verifiable() {
+        let with_digest = |sha256: &str| UpdateAsset {
+            name: "Windows-SMS-Bridge-Setup-2.1.0.exe".to_string(),
+            size: 1_234,
+            sha256: sha256.to_string(),
+            url: "https://example.invalid/x.exe".to_string(),
+        };
+        assert!(asset_is_verifiable(&with_digest(&"a".repeat(64))));
+        assert!(asset_is_verifiable(&with_digest(&"0123456789abcdef".repeat(4))));
+        // The fail-open case the audit found: no digest at all.
+        assert!(!asset_is_verifiable(&with_digest("")));
+        // Truncated, over-long and non-hex values are just as unusable.
+        assert!(!asset_is_verifiable(&with_digest(&"a".repeat(63))));
+        assert!(!asset_is_verifiable(&with_digest(&"a".repeat(65))));
+        assert!(!asset_is_verifiable(&with_digest(&"z".repeat(64))));
+        // digest_sha256("") is what produced the empty value in check().
+        assert!(!asset_is_verifiable(&with_digest(&digest_sha256(""))));
+    }
+
+    #[test]
+    fn download_refuses_an_asset_without_a_digest_before_any_request() {
+        // Port 9 on localhost is closed; the call must fail on the digest check
+        // and never reach the network, whatever the mirror list says.
+        let asset = UpdateAsset {
+            name: "Windows-SMS-Bridge-Setup-2.1.0.exe".to_string(),
+            size: 0,
+            sha256: String::new(),
+            url: "http://127.0.0.1:9/never-requested.exe".to_string(),
+        };
+        let dir = std::env::temp_dir().join("smsbridge-updater-nodigest-test");
+        let err = download(&asset, &dir, |_, _| {}).expect_err("must refuse");
+        assert!(err.contains("SHA-256"), "message should name the missing digest: {err}");
+        assert!(err.contains("2.1.0"), "message should name the version: {err}");
+        assert!(!dir.join(&asset.name).exists(), "nothing may be written to disk");
+        assert!(!dir.exists(), "the download directory must not even be created");
     }
 
     #[test]
