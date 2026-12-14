@@ -5,15 +5,23 @@
 把手机短信变成 Agent 能直接查的本地 HTTP 接口。查数据库只在请求到达或新短信到达时发生；
 除了可选的主动推送，没有任何轮询定时器。
 
-本仓库包含两个客户端：
+本仓库包含三个 App：
 
 | 组件 | 说明 |
 |---|---|
 | [android/](android/) | 手机 App：用 HTTPS 提供短信接口 |
+| [android/client/](android/client/) | 查短信 APK：装在**另一台**手机上，读已配对手机的短信 |
 | [windows-rust/](windows-rust/) | Windows 桌面端（Tauri 2，系统 WebView2）：从已配对的手机同步并阅读 |
 
-每个 Release 都带 APK；Windows 客户端有新版本时才附带 `Windows-SMS-Bridge-Setup-x.y.z.exe`。
-两端都从这个仓库的 Release 自动更新。
+每个 Release 带三个产物，按角色命名：
+
+| 产物 | 说明 |
+|---|---|
+| `SMSBridge-Server-Android-x.y.z.apk` | 短信桥服务端（提供短信接口） |
+| `SMSBridge-Client-Android-x.y.z.apk` | 查短信客户端（装在第二台手机上） |
+| `Windows-SMSBridge-Client-Setup-x.y.z.exe` | Windows 桌面客户端 |
+
+服务端 App 和 Windows 客户端从本仓库 Release 自动更新；查短信 APK 手动安装（同签名可原地覆盖升级，数据保留）。
 
 ```
 ┌─────────────┐    HTTP + HMAC-SHA256    ┌──────────────┐
@@ -21,6 +29,14 @@
 │ 短信桥服务   │     局域网 / 隧道         │ CLI 或 MCP   │
 └─────────────┘                          └──────────────┘
 ```
+
+<p align="center">
+  <img src="docs/smsbridge-server-android.png" height="520" alt="短信桥服务端 App" />
+  <img src="docs/smsbridge-client-android.png" height="520" alt="第二台手机上的查短信客户端" />
+</p>
+<p align="center">
+  <img src="docs/smsbridge-client-windows.png" width="760" alt="Windows 客户端" />
+</p>
 
 ## 配对 Agent
 
@@ -52,6 +68,20 @@ python mcp\smsctl.py otp --days 1        # 只要验证码，正文打码
 
 手机端「配对管理」随时可看每个 Agent 的最后活跃时间 / 请求次数 / IP，并一键吊销。
 接入细节见 [AGENT.md](AGENT.md)，协议规范见 [API.md](API.md)。
+
+## 在另一台手机上查短信（查短信客户端）
+
+手机端的短信桥服务跑在一台手机上，这个 APK 装在**另一台**手机上用来读短信，两边同一个 Wi-Fi 即可。
+
+1. 安装：`adb install -r android\client\build\outputs\apk\debug\client-debug.apk`（或 Release 里的
+   `SMSBridge-Client-Android-x.y.z.apk`）
+2. 服务端手机：短信桥 → **启用服务** → **配对管理** → 记下 6 位配对码（5 分钟、一次性）
+3. 查短信手机：打开 App → **配对服务端** → 服务端地址填 `https://<服务端手机IP>:8787` → 点**测试连接**
+   （可核对证书指纹）→ 填配对码 → **配对并同步**
+4. 之后在列表里搜索 / 按卡槽筛选 / 看会话；新短信在后台按 15 分钟起同步并发通知
+
+客户端**不需要短信权限**：它只通过 HTTPS 读已配对手机的接口，本地只缓存、不回写。
+功能对照与差异见 [docs/android-client.md](docs/android-client.md)。
 
 ## 安装与首次使用
 

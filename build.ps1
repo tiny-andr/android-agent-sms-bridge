@@ -1,21 +1,27 @@
-# Builds both clients into dist/.
+# Builds every installable artifact into dist/.
 #
-#   .\build.ps1              # both
-#   .\build.ps1 -Android     # APK only
+#   .\build.ps1              # all three
+#   .\build.ps1 -Android     # both APKs (server + reader)
 #   .\build.ps1 -Windows     # desktop client only
+#   .\build.ps1 -Reader      # reader (查短信) APK only
 #
-# Artifacts: dist\SmsBridge-<version>.apk, dist\Windows-SMS-Bridge-Setup-<version>.exe
+# Artifacts:
+#   dist\SMSBridge-Server-Android-<version>.apk  phone app that serves the API
+#   dist\SMSBridge-Client-Android-<version>.apk  phone app that reads from it
+#   dist\Windows-SMSBridge-Client-Setup-<version>.exe   desktop client
 
 param(
     [switch]$Android,
-    [switch]$Windows
+    [switch]$Windows,
+    [switch]$Reader
 )
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $dist = Join-Path $root 'dist'
 
-if (-not $Android -and -not $Windows) { $Android = $true; $Windows = $true }
+if (-not $Android -and -not $Windows -and -not $Reader) { $Android = $true; $Windows = $true }
+if ($Reader) { $Android = $true }
 
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
@@ -26,15 +32,25 @@ if ($Android) {
         $gradleExe = 'gradle'
         $gradleArgs = @('-q')
     }
-    Write-Host '== Android =='
-    & $gradleExe @gradleArgs '-p' (Join-Path $root 'android') 'assembleRelease'
+    Write-Host '== Android (server) =='
+    & $gradleExe @gradleArgs '-p' (Join-Path $root 'android') ':app:assembleRelease'
     if ($LASTEXITCODE -ne 0) { throw 'Android build failed' }
 
     $apk = Get-ChildItem (Join-Path $root 'android\app\build\outputs\apk\release\*.apk') |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $version = (Select-String -Path (Join-Path $root 'android\app\build.gradle.kts') -Pattern 'versionName\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-    Copy-Item $apk.FullName (Join-Path $dist "SmsBridge-$version.apk") -Force
-    Write-Host "  -> dist\SmsBridge-$version.apk"
+    Copy-Item $apk.FullName (Join-Path $dist "SMSBridge-Server-Android-$version.apk") -Force
+    Write-Host "  -> dist\SMSBridge-Server-Android-$version.apk"
+
+    Write-Host '== Android (reader) =='
+    & $gradleExe @gradleArgs '-p' (Join-Path $root 'android') ':client:assembleRelease'
+    if ($LASTEXITCODE -ne 0) { throw 'Android reader build failed' }
+
+    $readerApk = Get-ChildItem (Join-Path $root 'android\client\build\outputs\apk\release\*.apk') |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $readerVersion = (Select-String -Path (Join-Path $root 'android\client\build.gradle.kts') -Pattern 'versionName\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+    Copy-Item $readerApk.FullName (Join-Path $dist "SMSBridge-Client-Android-$readerVersion.apk") -Force
+    Write-Host "  -> dist\SMSBridge-Client-Android-$readerVersion.apk"
 }
 
 if ($Windows) {
@@ -58,10 +74,10 @@ if ($Windows) {
         Pop-Location
     }
     $version = (Get-Content (Join-Path $win 'package.json') -Raw | ConvertFrom-Json).version
-    $installer = Join-Path $win "target\release\bundle\nsis\Windows-SMS-Bridge-Setup-$version.exe"
+    $installer = Join-Path $win "target\release\bundle\nsis\Windows-SMSBridge-Client-Setup-$version.exe"
     if (-not (Test-Path $installer)) { throw "installer not found: $installer" }
-    Copy-Item $installer (Join-Path $dist "Windows-SMS-Bridge-Setup-$version.exe") -Force
-    Write-Host "  -> dist\Windows-SMS-Bridge-Setup-$version.exe"
+    Copy-Item $installer (Join-Path $dist "Windows-SMSBridge-Client-Setup-$version.exe") -Force
+    Write-Host "  -> dist\Windows-SMSBridge-Client-Setup-$version.exe"
 }
 
 Write-Host 'Done.'

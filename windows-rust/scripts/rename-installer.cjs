@@ -2,9 +2,9 @@
 /**
  * Tauri's NSIS bundler hardcodes the installer file name as
  * `<productName>_<version>_<arch>-setup.exe`. Everything else in the project
- * (README, BUILD.md, the in-app updater's `^Windows-SMS-Bridge-Setup-.*\.exe$`
+ * (README, BUILD.md, the in-app updater's `^Windows-SMSBridge-Client-Setup-.*\.exe$`
  * asset rule, the release checklist) expects the Electron-style
- * `Windows-SMS-Bridge-Setup-<version>.exe`, so rename it right after bundling.
+ * `Windows-SMSBridge-Client-Setup-<version>.exe`, so rename it right after bundling.
  *
  *   node scripts/rename-installer.cjs
  *
@@ -20,7 +20,7 @@ const ROOT = path.resolve(__dirname, '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const version = pkg.version;
 const bundleDir = path.join(ROOT, 'target', 'release', 'bundle', 'nsis');
-const expected = path.join(bundleDir, `Windows-SMS-Bridge-Setup-${version}.exe`);
+const expected = path.join(bundleDir, `Windows-SMSBridge-Client-Setup-${version}.exe`);
 
 if (!fs.existsSync(bundleDir)) {
   console.error(`[dist] bundle directory missing: ${bundleDir} (run "cargo tauri build" first)`);

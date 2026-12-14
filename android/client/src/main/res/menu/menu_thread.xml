@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <item
+        android:id="@+id/action_copy_number"
+        android:title="@string/thread_menu_copy"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/action_export_thread"
+        android:icon="@drawable/ic_export"
+        android:title="@string/thread_menu_export"
+        app:showAsAction="never" />
+</menu>

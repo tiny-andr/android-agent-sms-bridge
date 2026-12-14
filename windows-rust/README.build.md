@@ -31,8 +31,8 @@ npm run dist                 # = tauri build：编译 + 打 NSIS 安装器
 
 ## 安装器命名（重要）
 
-更新器与 GitHub Release 约定安装包名为 `Windows-SMS-Bridge-Setup-<version>.exe`
-（`updater.rs` 里对应 `^Windows-SMS-Bridge-Setup-.*\.exe$`）。
+更新器与 GitHub Release 约定安装包名为 `Windows-SMSBridge-Client-Setup-<version>.exe`
+（`updater.rs` 里对应 `^Windows-SMSBridge-Client-Setup-.*\.exe$`）。
 
 Tauri 2 的 NSIS 打包器把输出文件名固定为 `<productName>_<version>_<arch>-setup.exe`；
 `tauri.conf.json` **没有** `artifactName` / `uninstallDisplayName` 之类的键
@@ -42,7 +42,7 @@ Tauri 2 的 NSIS 打包器把输出文件名固定为 `<productName>_<version>_<
 ```powershell
 $ver = (Get-Content tauri.conf.json | ConvertFrom-Json).version
 $src = Get-ChildItem target\release\bundle\nsis\*_x64-setup.exe | Select-Object -First 1
-Rename-Item $src.FullName ("Windows-SMS-Bridge-Setup-$ver.exe")
+Rename-Item $src.FullName ("Windows-SMSBridge-Client-Setup-$ver.exe")
 ```
 
 ## 配置项（`tauri.conf.json` → `bundle`）
@@ -148,4 +148,3 @@ RESULT: caches are equivalent
    `npm run dist` 已自动执行。
 7. 更新检查完全照旧：只认 GitHub release 的 `digest`，镜像只用于下载。当前最新 release
    （v2.2.0）只带 APK、没有 Windows 安装包，因此现在不会提示更新——这与旧客户端行为一致。
-

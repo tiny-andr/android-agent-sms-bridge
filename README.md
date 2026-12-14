@@ -6,15 +6,24 @@ Turn your phone's SMS into a local HTTP API that agents can query. The SMS datab
 touched when a request arrives or a new message lands — no polling loop, unless you switch on
 the optional push.
 
-Two clients live in this repository:
+Three apps live in this repository:
 
 | Component | What it is |
 |---|---|
 | [android/](android/) | Phone app: serves the SMS API over HTTPS |
+| [android/client/](android/client/) | Reader APK: install it on a **second** phone to read SMS from a paired phone |
 | [windows-rust/](windows-rust/) | Desktop client (Tauri 2, system WebView2): syncs and reads from a paired phone |
 
-Each release carries the APK, plus `Windows-SMS-Bridge-Setup-x.y.z.exe` whenever the desktop
-client changes. Both apps update themselves from this repository's releases.
+Each release carries three artifacts, named by role:
+
+| Artifact | What it is |
+|---|---|
+| `SMSBridge-Server-Android-x.y.z.apk` | the bridge app that serves the API |
+| `SMSBridge-Client-Android-x.y.z.apk` | reader app for a second phone |
+| `Windows-SMSBridge-Client-Setup-x.y.z.exe` | Windows desktop client |
+
+The bridge app and the Windows client update themselves from this repository's releases; the
+reader APK is installed by hand (same signature updates in place).
 
 ```
 ┌─────────────┐    HTTP + HMAC-SHA256    ┌──────────────┐
@@ -22,6 +31,14 @@ client changes. Both apps update themselves from this repository's releases.
 │ SMS Bridge  │    LAN / tunnel          │ CLI or MCP   │
 └─────────────┘                          └──────────────┘
 ```
+
+<p align="center">
+  <img src="docs/smsbridge-server-android.png" height="520" alt="SMS Bridge server app on Android" />
+  <img src="docs/smsbridge-client-android.png" height="520" alt="Reader app on a second phone" />
+</p>
+<p align="center">
+  <img src="docs/smsbridge-client-windows.png" width="760" alt="Windows client" />
+</p>
 
 ## Pair an Agent
 
@@ -54,6 +71,21 @@ python mcp\smsctl.py otp --days 1        # verification codes only, body masked
 
 The Pairing screen lists every agent's last activity, request count and IP, and can revoke one
 instantly. Integration details: [AGENT.md](AGENT.md). Protocol: [API.md](API.md).
+
+## Read SMS from a second phone (reader app)
+
+The bridge runs on one phone; this APK is installed on **another** phone in the same Wi-Fi and reads
+from it. It never needs SMS permission — it only speaks the pinned HTTPS API.
+
+1. Install: `adb install -r android\client\build\outputs\apk\debug\client-debug.apk` (or
+   `SMSBridge-Client-Android-x.y.z.apk` from Releases)
+2. Server phone: SMS Bridge → **Enable service** → **Pairing** → note the 6-digit code
+3. Reader phone: **Pair server** → server address `https://<server-phone-ip>:8787` → **Test connection**
+   (compare the certificate fingerprint) → enter the code → **Pair and sync**
+4. Search, filter by SIM slot and read threads; new SMS syncs in the background (15-minute minimum)
+   and raises a notification
+
+Parity matrix and intentional differences: [docs/android-client.md](docs/android-client.md).
 
 ## Install and first run
 

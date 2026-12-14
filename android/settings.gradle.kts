@@ -21,3 +21,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "hermes-android-sms"
 include(":app")
+include(":client")

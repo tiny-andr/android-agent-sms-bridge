@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Warm paper page background. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:type="linear"
+                android:angle="270"
+                android:startColor="@color/paper_bg_start"
+                android:centerColor="@color/paper_bg_mid"
+                android:endColor="@color/paper_bg_end" />
+        </shape>
+    </item>
+
+    <item
+        android:width="420dp"
+        android:height="420dp"
+        android:gravity="top|start"
+        android:left="-130dp"
+        android:top="-160dp">
+        <shape android:shape="oval">
+            <gradient
+                android:type="radial"
+                android:gradientRadius="210dp"
+                android:startColor="@color/paper_glow_teal"
+                android:centerColor="@color/paper_glow_teal_mid"
+                android:endColor="@color/transparent" />
+        </shape>
+    </item>
+
+    <item
+        android:width="460dp"
+        android:height="460dp"
+        android:gravity="bottom|end"
+        android:right="-140dp"
+        android:bottom="-180dp">
+        <shape android:shape="oval">
+            <gradient
+                android:type="radial"
+                android:gradientRadius="230dp"
+                android:startColor="@color/paper_glow_blue"
+                android:centerColor="@color/paper_glow_blue_mid"
+                android:endColor="@color/transparent" />
+        </shape>
+    </item>
+
+    <item
+        android:width="320dp"
+        android:height="320dp"
+        android:gravity="center_vertical|end"
+        android:right="-120dp">
+        <shape android:shape="oval">
+            <gradient
+                android:type="radial"
+                android:gradientRadius="160dp"
+                android:startColor="@color/paper_glow_violet"
+                android:endColor="@color/transparent" />
+        </shape>
+    </item>
+</layer-list>

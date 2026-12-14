@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Palette. Everything here is a raw colour; themes map them onto attributes
+  (attrs.xml) so layouts stay theme-agnostic.
+-->
+<resources>
+
+    <color name="ic_launcher_background">#12261F</color>
+
+    <!-- ░░ dark glass ░░ deep base + radial glows -->
+    <color name="dark_bg_start">#080C11</color>
+    <color name="dark_bg_mid">#0C141C</color>
+    <color name="dark_bg_end">#070A0E</color>
+    <color name="dark_glow_teal">#3D2E7D6B</color>
+    <color name="dark_glow_teal_mid">#1A2E7D6B</color>
+    <color name="dark_glow_blue">#334B7BFF</color>
+    <color name="dark_glow_blue_mid">#144B7BFF</color>
+    <color name="dark_glow_violet">#2A8B5CF6</color>
+
+    <color name="dark_glass_fill">#14FFFFFF</color>
+    <color name="dark_glass_fill_strong">#1FFFFFFF</color>
+    <color name="dark_glass_stroke">#33FFFFFF</color>
+    <color name="dark_text_primary">#F2F6F5</color>
+    <color name="dark_text_secondary">#B3C2C6</color>
+    <color name="dark_text_tertiary">#7E8E94</color>
+    <color name="dark_chip_fill">#1AFFFFFF</color>
+    <color name="dark_chip_fill_selected">#E62E7D6B</color>
+    <color name="dark_chip_stroke">#33FFFFFF</color>
+    <color name="dark_chip_stroke_selected">#66FFFFFF</color>
+    <color name="dark_chip_text_selected">#FFFFFF</color>
+    <color name="dark_avatar_fill">#1F3BA98F</color>
+    <color name="dark_avatar_text">#8FD8C8</color>
+    <color name="dark_field_fill">#14FFFFFF</color>
+    <color name="dark_field_stroke">#33FFFFFF</color>
+    <color name="dark_dot_online">#3AD29F</color>
+    <color name="dark_dot_offline">#6B7785</color>
+    <color name="dark_dot_warn">#F2B857</color>
+    <color name="dark_accent">#8FD8C8</color>
+    <color name="dark_danger">#FF8A80</color>
+    <color name="dark_success">#69D9B0</color>
+    <color name="dark_divider">#1FFFFFFF</color>
+
+    <!-- ░░ cool white ░░ -->
+    <color name="light_bg_start">#F7FAFD</color>
+    <color name="light_bg_mid">#EDF3F8</color>
+    <color name="light_bg_end">#E4ECF3</color>
+    <color name="light_glow_teal">#3334C3A6</color>
+    <color name="light_glow_teal_mid">#1434C3A6</color>
+    <color name="light_glow_blue">#2A5B8DEF</color>
+    <color name="light_glow_blue_mid">#125B8DEF</color>
+    <color name="light_glow_violet">#1F8B5CF6</color>
+
+    <color name="light_glass_fill">#B8FFFFFF</color>
+    <color name="light_glass_fill_strong">#F2FFFFFF</color>
+    <color name="light_glass_stroke">#26000000</color>
+    <color name="light_text_primary">#0F1B22</color>
+    <color name="light_text_secondary">#4A5B63</color>
+    <color name="light_text_tertiary">#74848C</color>
+    <color name="light_chip_fill">#8CFFFFFF</color>
+    <color name="light_chip_fill_selected">#E60E7161</color>
+    <color name="light_chip_stroke">#1F000000</color>
+    <color name="light_chip_stroke_selected">#40000000</color>
+    <color name="light_chip_text_selected">#FFFFFF</color>
+    <color name="light_avatar_fill">#1F0E7161</color>
+    <color name="light_avatar_text">#0B5B4E</color>
+    <color name="light_field_fill">#B3FFFFFF</color>
+    <color name="light_field_stroke">#22000000</color>
+    <color name="light_dot_online">#12A06F</color>
+    <color name="light_dot_offline">#94A3AE</color>
+    <color name="light_dot_warn">#C98A18</color>
+    <color name="light_accent">#0B5B4E</color>
+    <color name="light_danger">#B3261E</color>
+    <color name="light_success">#12694F</color>
+    <color name="light_divider">#1A000000</color>
+
+    <!-- ░░ warm paper ░░ -->
+    <color name="paper_bg_start">#FBF6EC</color>
+    <color name="paper_bg_mid">#F5EDDF</color>
+    <color name="paper_bg_end">#EFE5D4</color>
+    <color name="paper_glow_teal">#33C9A46A</color>
+    <color name="paper_glow_teal_mid">#14C9A46A</color>
+    <color name="paper_glow_blue">#1F8C6E4A</color>
+    <color name="paper_glow_blue_mid">#0F8C6E4A</color>
+    <color name="paper_glow_violet">#1AAE7B3F</color>
+
+    <color name="paper_glass_fill">#B8FFFDF7</color>
+    <color name="paper_glass_fill_strong">#F2FFFDF7</color>
+    <color name="paper_glass_stroke">#2E6B4E24</color>
+    <color name="paper_text_primary">#2B2317</color>
+    <color name="paper_text_secondary">#5C5040</color>
+    <color name="paper_text_tertiary">#877A66</color>
+    <color name="paper_chip_fill">#8CFFFDF7</color>
+    <color name="paper_chip_fill_selected">#E67A5C36</color>
+    <color name="paper_chip_stroke">#296B4E24</color>
+    <color name="paper_chip_stroke_selected">#4D6B4E24</color>
+    <color name="paper_chip_text_selected">#FFFFFF</color>
+    <color name="paper_avatar_fill">#1F7A5C36</color>
+    <color name="paper_avatar_text">#6B4E24</color>
+    <color name="paper_field_fill">#B3FFFDF7</color>
+    <color name="paper_field_stroke">#266B4E24</color>
+    <color name="paper_dot_online">#2E8B57</color>
+    <color name="paper_dot_offline">#A79C8B</color>
+    <color name="paper_dot_warn">#B87B12</color>
+    <color name="paper_accent">#6B4E24</color>
+    <color name="paper_danger">#A0341C</color>
+    <color name="paper_success">#2E6B45</color>
+    <color name="paper_divider">#1F6B4E24</color>
+
+    <!-- ░░ bubbles (per theme drawable, colour reused by text) ░░ -->
+    <color name="bubble_in_dark">#1AFFFFFF</color>
+    <color name="bubble_in_dark_stroke">#26FFFFFF</color>
+    <color name="bubble_out_dark">#4D2E7D6B</color>
+    <color name="bubble_out_dark_stroke">#4D8FD8C8</color>
+    <color name="bubble_in_text_dark">#F2F6F5</color>
+    <color name="bubble_out_text_dark">#EAFBF5</color>
+
+    <color name="bubble_in_light">#FFFFFFFF</color>
+    <color name="bubble_in_light_stroke">#14000000</color>
+    <color name="bubble_out_light">#D6EAF3ED</color>
+    <color name="bubble_out_light_stroke">#1F0E7161</color>
+    <color name="bubble_in_text_light">#101C22</color>
+    <color name="bubble_out_text_light">#0B2A22</color>
+
+    <color name="bubble_in_paper">#FFFDF7</color>
+    <color name="bubble_in_paper_stroke">#1F6B4E24</color>
+    <color name="bubble_out_paper">#F2E6CE</color>
+    <color name="bubble_out_paper_stroke">#266B4E24</color>
+    <color name="bubble_in_text_paper">#2B2317</color>
+    <color name="bubble_out_text_paper">#33260F</color>
+
+    <color name="transparent">#00000000</color>
+
+    <!-- opaque bottom-sheet panels (no alpha: the list must not bleed through) -->
+    <color name="dark_sheet_surface">#161E26</color>
+    <color name="light_sheet_surface">#FFFFFF</color>
+    <color name="paper_sheet_surface">#F6F2E9</color>
+</resources>

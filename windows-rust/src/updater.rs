@@ -17,7 +17,7 @@
 //!
 //! Behaviour that must not change (see the JS original):
 //!   · version check: GitHub `releases/latest`, 8 s, only newer → `Some`
-//!   · asset: first name matching `^Windows-SMS-Bridge-Setup-.*\.exe$`
+//!   · asset: first name matching `^Windows-SMSBridge-Client-Setup-.*\.exe$`
 //!   · download: 5 sources in order, 15 s connect timeout, full fall-through,
 //!     partial file deleted at the start of every attempt, size + SHA-256
 //!     verified before the file is accepted; an empty digest refuses the
@@ -37,8 +37,9 @@ use sha2::{Digest, Sha256};
 const API: &str = "https://api.github.com/repos/tiny-andr/android-agent-sms-bridge/releases/latest";
 /// Release page, linked from the error shown when a release has no digest.
 const RELEASES_PAGE: &str = "https://github.com/tiny-andr/android-agent-sms-bridge/releases";
-/// Asset name pattern: `^Windows-SMS-Bridge-Setup-.*\.exe$` (no regex dependency).
-const ASSET_PREFIX: &str = "Windows-SMS-Bridge-Setup-";
+/// Asset name pattern: `^Windows-SMSBridge-Client-Setup-.*\.exe$` (no regex
+/// dependency).
+const ASSET_PREFIX: &str = "Windows-SMSBridge-Client-Setup-";
 const ASSET_SUFFIX: &str = ".exe";
 const UA: &str = "Windows-SMS-Bridge-Updater";
 /// Version check timeout (the JS `fetchJson` default).
@@ -122,7 +123,7 @@ fn js_parse_int(part: &str) -> i64 {
     }
 }
 
-/// Equivalent of `/^Windows-SMS-Bridge-Setup-.*\.exe$/` (case-sensitive, `.` in
+/// Equivalent of `/^Windows-SMSBridge-Client-Setup-.*\.exe$/` (case-sensitive, `.` in
 /// the middle can be empty, `.exe` must be the final suffix).
 fn is_installer_asset(name: &str) -> bool {
     match name.strip_prefix(ASSET_PREFIX) {
@@ -427,22 +428,25 @@ mod tests {
 
     #[test]
     fn installer_asset_regex_acceptance() {
-        assert!(is_installer_asset("Windows-SMS-Bridge-Setup-2.1.0.exe"));
-        assert!(is_installer_asset("Windows-SMS-Bridge-Setup-.exe"));
+        assert!(is_installer_asset("Windows-SMSBridge-Client-Setup-2.1.0.exe"));
+        assert!(is_installer_asset("Windows-SMSBridge-Client-Setup-.exe"));
         assert!(is_installer_asset(
-            "Windows-SMS-Bridge-Setup-2.1.0-x64.exe"
+            "Windows-SMSBridge-Client-Setup-2.1.0-x64.exe"
         ));
         // Wrong suffix or prefix.
         assert!(!is_installer_asset(
-            "Windows-SMS-Bridge-Setup-2.1.0.exe.blockmap"
+            "Windows-SMSBridge-Client-Setup-2.1.0.exe.blockmap"
         ));
-        assert!(!is_installer_asset("Windows-SMS-Bridge-Setup-2.1.0.zip"));
-        assert!(!is_installer_asset("Windows-SMS-Bridge-Setup-2.1.0.msi"));
-        assert!(!is_installer_asset("windows-sms-bridge-setup-2.1.0.exe"));
-        assert!(!is_installer_asset("Windows-SMS-Bridge-Setup-2.1.0.EXE"));
+        assert!(!is_installer_asset("Windows-SMSBridge-Client-Setup-2.1.0.zip"));
+        assert!(!is_installer_asset("Windows-SMSBridge-Client-Setup-2.1.0.msi"));
+        assert!(!is_installer_asset("windows-smsbridge-client-setup-2.1.0.exe"));
+        assert!(!is_installer_asset("Windows-SMSBridge-Client-Setup-2.1.0.EXE"));
         assert!(!is_installer_asset("Windows SMS Bridge_2.1.0_x64-setup.exe"));
+        // The phone artifacts share the release but are not Windows installers.
+        assert!(!is_installer_asset("SMSBridge-Server-Android-2.1.0.apk"));
+        assert!(!is_installer_asset("SMSBridge-Client-Android-2.1.0.apk"));
         assert!(!is_installer_asset(""));
-        assert!(!is_installer_asset("Windows-SMS-Bridge-Setup-"));
+        assert!(!is_installer_asset("Windows-SMSBridge-Client-Setup-"));
     }
 
     #[test]
@@ -460,7 +464,7 @@ mod tests {
     #[test]
     fn an_asset_without_a_digest_is_not_verifiable() {
         let with_digest = |sha256: &str| UpdateAsset {
-            name: "Windows-SMS-Bridge-Setup-2.1.0.exe".to_string(),
+            name: "Windows-SMSBridge-Client-Setup-2.1.0.exe".to_string(),
             size: 1_234,
             sha256: sha256.to_string(),
             url: "https://example.invalid/x.exe".to_string(),
@@ -482,7 +486,7 @@ mod tests {
         // Port 9 on localhost is closed; the call must fail on the digest check
         // and never reach the network, whatever the mirror list says.
         let asset = UpdateAsset {
-            name: "Windows-SMS-Bridge-Setup-2.1.0.exe".to_string(),
+            name: "Windows-SMSBridge-Client-Setup-2.1.0.exe".to_string(),
             size: 0,
             sha256: String::new(),
             url: "http://127.0.0.1:9/never-requested.exe".to_string(),

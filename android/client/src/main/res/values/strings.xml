@@ -1,0 +1,206 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Default (English) copy. values-zh/ and values-ja/ must carry every key.
+  Never hard-code UI text in layouts or Kotlin: use these keys.
+-->
+<resources>
+
+    <!-- ───────────────────────── app / chrome ───────────────────────── -->
+    <string name="app_name">SMS Bridge Reader</string>
+    <string name="app_tagline">Read SMS from the paired server phone</string>
+
+    <string name="sync">Sync</string>
+    <string name="sync_now">Sync now</string>
+    <string name="syncing">Syncing…</string>
+    <string name="pair_phone">Pair server</string>
+    <string name="settings">Settings</string>
+    <string name="about">About</string>
+    <string name="export_all_csv">Export all as CSV</string>
+    <string name="clear_cache">Clear local cache</string>
+    <string name="back">Back</string>
+    <string name="more_actions">More actions</string>
+    <string name="close">Close</string>
+    <string name="ok">OK</string>
+    <string name="cancel">Cancel</string>
+    <string name="confirm">Confirm</string>
+    <string name="delete">Delete</string>
+    <string name="rename">Rename</string>
+    <string name="not_available">Not available</string>
+    <string name="meta_join">%1$s · %2$s</string>
+
+    <!-- ───────────────────────── filters ───────────────────────── -->
+    <string name="filter_all">All</string>
+    <string name="filter_inbox">Inbox</string>
+    <string name="filter_sent">Sent</string>
+    <string name="filter_unread">Unread</string>
+    <string name="chip_with_count">%1$s · %2$d</string>
+
+    <!-- ───────────────────────── devices ───────────────────────── -->
+    <string name="device_all">All devices</string>
+    <string name="device_re_pair">Re-pair needed</string>
+    <string name="device_not_synced">Not synced</string>
+    <string name="device_battery">%1$d%%</string>
+    <string name="devices_empty_hint">No server paired yet — use “Pair server” to start.</string>
+    <string name="sync_this_phone">Sync this server</string>
+    <string name="check_connection">Check connection</string>
+    <string name="copy_address">Copy address</string>
+    <string name="connection_ok">Connection OK · battery %1$d%%</string>
+    <string name="connection_ok_plain">Connection OK</string>
+    <string name="connection_failed">Connection failed: %1$s</string>
+    <string name="remove_device_confirm">Remove “%1$s”? Its cached messages on this phone are deleted too.</string>
+    <string name="device_removed">Removed “%1$s”</string>
+    <string name="rename_title">Rename server</string>
+    <string name="renamed">Renamed</string>
+    <string name="copy_done">Copied</string>
+
+    <!-- ───────────────────────── time ───────────────────────── -->
+    <string name="ago_just_now">just now</string>
+    <string name="ago_minutes">%1$d min ago</string>
+    <string name="ago_hours">%1$d h ago</string>
+    <string name="ago_days">%1$d d ago</string>
+    <string name="never_synced">Never synced</string>
+    <string name="day_today">Today</string>
+    <string name="day_yesterday">Yesterday</string>
+    <string name="day_md">%1$d/%2$d</string>
+    <string name="day_ymd">%1$d/%2$d/%3$d</string>
+    <string name="stamp_sent">%1$s · sent</string>
+
+    <!-- ───────────────────────── search ───────────────────────── -->
+    <string name="search_hint">Search number or text</string>
+    <string name="search_clear">Clear search</string>
+
+    <!-- ───────────────────── conversations ───────────────────── -->
+    <string name="conv_empty_sms">(empty message)</string>
+    <string name="conv_sent_prefix">Me: %1$s</string>
+    <string name="conv_msgs">%1$d msgs</string>
+    <string name="conv_sims">%1$d SIMs</string>
+    <string name="conv_unread_desc">%1$d unread</string>
+    <string name="sim_slot">SIM %1$d</string>
+    <string name="sim_slot_tail">SIM %1$d · %2$s</string>
+    <string name="sim_tail">ending %1$s</string>
+    <string name="sim_all">All SIMs</string>
+    <string name="unknown_number">Unknown number</string>
+
+    <!-- verification-code (OTP) protection banner -->
+    <string name="vc_blocked_title">Verification-code protection</string>
+    <string name="vc_blocked_body">Verification-code protection is on · the phone hides OTP messages from every third-party reader, so they will be missing here. Turn it off in the phone\'s Settings → Security.</string>
+    <string name="vc_blocked_dialog_title">Verification-code protection is on</string>
+    <string name="vc_got_it">Got it</string>
+
+    <!-- ───────────────────────── empty states ───────────────────────── -->
+    <string name="empty_not_paired_title">No server paired yet</string>
+    <string name="empty_not_paired_desc">Open SMS Bridge on the server phone, enable the service, then pair with the 6-digit code.</string>
+    <string name="empty_no_match_title">No matching messages</string>
+    <string name="empty_no_match_desc">Try another keyword.</string>
+    <string name="empty_no_messages_title">Nothing synced yet</string>
+    <string name="empty_no_messages_desc">Tap sync to pull messages from the paired server.</string>
+    <string name="empty_view_title">No messages in this view</string>
+    <string name="empty_view_desc">Pick another filter or clear the search.</string>
+    <string name="empty_loading">Loading…</string>
+
+    <!-- ───────────────────────── sync state ───────────────────────── -->
+    <string name="sync_interval_every">Every %1$d min</string>
+    <string name="sync_interval_off">Auto-sync off</string>
+    <string name="sync_last_error">Sync failed: %1$s</string>
+    <string name="sync_done_added">Synced %1$d new messages</string>
+    <string name="sync_done_none">Everything is up to date</string>
+    <string name="sync_done_fail">Sync failed</string>
+
+    <!-- ───────────────────────── thread ───────────────────────── -->
+    <string name="thread_menu_copy">Copy number</string>
+    <string name="thread_menu_export">Export this chat as CSV</string>
+    <string name="thread_meta">%1$d msgs · last %2$s</string>
+    <string name="thread_empty">This chat has no messages yet</string>
+    <string name="thread_copied">Number copied</string>
+
+    <!-- ───────────────────────── pairing ───────────────────────── -->
+    <string name="pair_title">Pair server</string>
+    <string name="pair_repair_title">Re-pair server</string>
+    <string name="device_re_pair_action">Re-pair</string>
+    <string name="server_show_all">Show all servers</string>
+    <string name="server_only_this">Only this server</string>
+    <string name="pair_subtitle">On the server phone: SMS Bridge → enable service → pairing code</string>
+    <string name="pair_repair_subtitle">Get a fresh key for “%1$s”</string>
+    <string name="pair_tab_code">Pairing code</string>
+    <string name="pair_tab_import">Existing credentials</string>
+    <string name="pair_name">Server phone name</string>
+    <string name="pair_name_note">Local label only, not sent to the server</string>
+    <string name="pair_url">Server address</string>
+    <string name="pair_url_hint">https://&lt;server IP&gt;:8787</string>
+    <string name="pair_code">6-digit pairing code</string>
+    <string name="pair_code_note">Valid for 5 minutes</string>
+    <string name="pair_client_id">client_id</string>
+    <string name="pair_token">token</string>
+    <string name="pair_import_hint">Copy base_url / client_id / token from an existing credentials file. Credentials are stored encrypted on this phone.</string>
+    <string name="pair_repair_note">The old key no longer works. Generate a new code on the server phone; the cached messages here are kept.</string>
+    <string name="pair_name_locked">The name cannot change while re-pairing</string>
+    <string name="pair_test">Test connection</string>
+    <string name="pair_submit">Pair and sync</string>
+    <string name="pair_import_submit">Import and sync</string>
+    <string name="pair_testing">Connecting…</string>
+    <string name="pair_working">Working…</string>
+    <string name="pair_probe_ok">Connected · %1$s · Android %2$s · battery %3$d%% · %4$d paired clients</string>
+    <string name="pair_fingerprint">Certificate fingerprint %1$s</string>
+    <string name="pair_fingerprint_copied">Fingerprint copied</string>
+    <string name="pair_success">Paired “%1$s”</string>
+    <string name="pair_import_success">Imported “%1$s”</string>
+    <string name="pair_err_code_len">Enter the 6-digit code shown on the server phone</string>
+    <string name="pair_err_creds">Fill in client_id and token</string>
+    <string name="pair_err_url">The address must start with https://</string>
+    <string name="pair_err_url_empty">Enter the server address</string>
+    <string name="pair_err_name">Give this server phone a name</string>
+    <string name="pair_err_bad_code">Wrong pairing code, or it already expired</string>
+    <string name="pair_err_cert">The server certificate changed — pair it again on the server phone</string>
+    <string name="pair_err_timeout">Timed out talking to the server</string>
+    <string name="pair_err_unreachable">Cannot reach the server — check the Wi-Fi and the address</string>
+    <string name="pair_err_auth">Credentials rejected — pair this server again</string>
+    <string name="pair_err_unknown">Failed: %1$s</string>
+
+    <!-- ───────────────────────── settings ───────────────────────── -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_subtitle">Appearance, sync and local data</string>
+    <string name="section_appearance">Appearance</string>
+    <string name="theme_label">Theme</string>
+    <string name="theme_note">Dark glass / cool white / warm paper</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_light">Cool white</string>
+    <string name="theme_paper">Paper</string>
+    <string name="lang_label">Language</string>
+    <string name="lang_note">Applies immediately</string>
+    <string name="lang_auto">Auto</string>
+    <string name="lang_zh">简体中文</string>
+    <string name="lang_en">English</string>
+    <string name="lang_ja">日本語</string>
+    <string name="section_sync">Sync</string>
+    <string name="interval_label">Scheduled sync</string>
+    <string name="interval_off">Off</string>
+    <string name="interval_note">Android\'s background minimum is 15 minutes</string>
+    <string name="minutes_value">%1$d min</string>
+    <string name="pull_days_label">Look back per sync</string>
+    <string name="pull_days_note">How many days a full sync re-reads from the server</string>
+    <string name="days_value">%1$d days</string>
+    <string name="keep_days_label">Keep locally</string>
+    <string name="keep_forever">Forever</string>
+    <string name="keep_days_note">Older local copies are removed automatically</string>
+    <string name="switch_sync_on_open">Sync when opened</string>
+    <string name="switch_sync_on_open_note">Pull once right after the app opens</string>
+    <string name="switch_notify">Notify on new messages</string>
+    <string name="switch_notify_note">Android notification when a new SMS arrives</string>
+    <string name="notify_denied">Notification permission denied</string>
+    <string name="section_data">Local data</string>
+    <string name="stat_messages">Messages</string>
+    <string name="stat_unread">Unread</string>
+    <string name="stat_last_sync">Last sync</string>
+    <string name="export_csv">Export as CSV</string>
+    <string name="export_done">Exported %1$d rows</string>
+    <string name="export_failed">Export failed: %1$s</string>
+    <string name="clear_confirm_title">Clear local cache?</string>
+    <string name="clear_confirm_msg">Every cached message is deleted from this phone. Nothing is deleted on the paired server.</string>
+    <string name="cleared">Local cache cleared</string>
+    <string name="section_about">About</string>
+    <string name="about_version">Version %1$s</string>
+    <string name="about_repo">github.com/tiny-andr/android-agent-sms-bridge</string>
+    <string name="about_repo_url" translatable="false">https://github.com/tiny-andr/android-agent-sms-bridge</string>
+    <string name="about_security">Transport: HTTPS with a pinned self-signed certificate (TOFU) plus HMAC-SHA256 request signatures. This app never reads the SMS database of the phone you are holding — it is read-only and only talks to the paired server.</string>
+    <string name="about_storage">Credentials are stored encrypted on this phone; the message cache never leaves it.</string>
+</resources>

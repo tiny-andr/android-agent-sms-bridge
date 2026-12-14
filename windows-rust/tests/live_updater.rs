@@ -9,7 +9,7 @@
 //! ships the APK, while `v2.1.0` also carries the Windows installer. The shipped
 //! updater is supposed to behave exactly like the Electron one: read the latest
 //! release, compare versions, and only offer an update when a matching
-//! `Windows-SMS-Bridge-Setup-*.exe` asset exists. So this test asserts both:
+//! `Windows-SMSBridge-Client-Setup-*.exe` asset exists. So this test asserts both:
 //!   · the latest release is read and compared correctly (2.2.0 > current), and
 //!     no update is *offered* because there is no Windows asset in it;
 //!   · an older release that does carry the installer matches the asset rule and
@@ -41,7 +41,7 @@ fn fetch_json(url: &str) -> Value {
 }
 
 fn is_installer(name: &str) -> bool {
-    name.starts_with("Windows-SMS-Bridge-Setup-") && name.ends_with(".exe")
+    name.starts_with("Windows-SMSBridge-Client-Setup-") && name.ends_with(".exe")
 }
 
 fn asset_from(asset: &Value) -> UpdateAsset {

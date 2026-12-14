@@ -1,0 +1,204 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Three real themes. ThemeManager picks one at Activity creation time from the
+  stored setting, so a switch is immediate (the Activity is recreated).
+
+  · Theme.SmsBridgeClient        dark liquid glass (default, ships in the manifest)
+  · Theme.SmsBridgeClient.Light  cool white glass
+  · Theme.SmsBridgeClient.Paper  warm paper
+
+  Never use DayNight: the glassmorphism look depends on an explicitly dark (or
+  explicitly light) colour ramp.
+-->
+<resources>
+
+    <!-- ═════════════════════════ dark liquid glass ═════════════════════════ -->
+    <style name="Theme.SmsBridgeClient" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#3BA98F</item>
+        <item name="colorOnPrimary">#04120E</item>
+        <item name="colorPrimaryContainer">#1E4C41</item>
+        <item name="colorOnPrimaryContainer">#C8F5E8</item>
+        <item name="colorSecondary">#3BA98F</item>
+        <item name="colorOnSecondary">#04120E</item>
+        <item name="colorSurface">#0B1117</item>
+        <item name="colorSurfaceVariant">#16212A</item>
+        <item name="colorSurfaceContainer">#111A22</item>
+        <item name="colorSurfaceContainerLow">#0E161D</item>
+        <item name="colorSurfaceContainerHigh">#16212A</item>
+        <item name="colorOnSurface">#F2F6F5</item>
+        <item name="colorOnSurfaceVariant">#B3C2C6</item>
+        <item name="colorOutline">#4D5F66</item>
+        <item name="colorOutlineVariant">#33FFFFFF</item>
+        <item name="colorError">#FF8A80</item>
+        <item name="colorOnError">#3A0A06</item>
+        <item name="android:colorBackground">#080C11</item>
+        <item name="android:textColorPrimary">#F2F6F5</item>
+        <item name="android:textColorSecondary">#B3C2C6</item>
+        <item name="android:textColorHint">#7E8E94</item>
+
+        <item name="android:windowBackground">@drawable/bg_app</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:windowTranslucentStatus">false</item>
+
+        <item name="appBackground">@drawable/bg_app</item>
+        <item name="glassFill">@color/dark_glass_fill</item>
+        <item name="glassFillStrong">@color/dark_glass_fill_strong</item>
+        <item name="glassStroke">@color/dark_glass_stroke</item>
+        <item name="textPrimary">@color/dark_text_primary</item>
+        <item name="textSecondary">@color/dark_text_secondary</item>
+        <item name="textTertiary">@color/dark_text_tertiary</item>
+        <item name="primaryAction">#3BA98F</item>
+        <item name="chipFill">@color/dark_chip_fill</item>
+        <item name="chipFillSelected">@color/dark_chip_fill_selected</item>
+        <item name="chipStroke">@color/dark_chip_stroke</item>
+        <item name="chipStrokeSelected">@color/dark_chip_stroke_selected</item>
+        <item name="chipTextSelected">@color/dark_chip_text_selected</item>
+        <item name="avatarFill">@color/dark_avatar_fill</item>
+        <item name="avatarText">@color/dark_avatar_text</item>
+        <item name="bubbleIn">@drawable/bg_bubble_in_dark</item>
+        <item name="bubbleOut">@drawable/bg_bubble_out_dark</item>
+        <item name="bubbleInText">@color/bubble_in_text_dark</item>
+        <item name="bubbleOutText">@color/bubble_out_text_dark</item>
+        <item name="bubbleStamp">@color/dark_text_tertiary</item>
+        <item name="dotOnline">@color/dark_dot_online</item>
+        <item name="dotOffline">@color/dark_dot_offline</item>
+        <item name="dotWarn">@color/dark_dot_warn</item>
+        <item name="accentText">@color/dark_accent</item>
+        <item name="dangerText">@color/dark_danger</item>
+        <item name="successText">@color/dark_success</item>
+        <item name="dividerColor">@color/dark_divider</item>
+        <item name="fieldFill">@color/dark_field_fill</item>
+        <item name="fieldStroke">@color/dark_field_stroke</item>
+        <item name="sheetBackground">@drawable/bg_sheet</item>
+        <item name="sheetSurface">@color/dark_sheet_surface</item>
+    </style>
+
+    <!-- ═════════════════════════ cool white ═════════════════════════ -->
+    <style name="Theme.SmsBridgeClient.Light" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">#0E7161</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#C6EFE6</item>
+        <item name="colorOnPrimaryContainer">#04322A</item>
+        <item name="colorSecondary">#0E7161</item>
+        <item name="colorOnSecondary">#FFFFFF</item>
+        <item name="colorSurface">#F4F8FB</item>
+        <item name="colorSurfaceVariant">#DDE7EE</item>
+        <item name="colorSurfaceContainer">#FFFFFF</item>
+        <item name="colorSurfaceContainerLow">#FAFCFE</item>
+        <item name="colorSurfaceContainerHigh">#FFFFFF</item>
+        <item name="colorOnSurface">#0F1B22</item>
+        <item name="colorOnSurfaceVariant">#4A5B63</item>
+        <item name="colorOutline">#8C9BA4</item>
+        <item name="colorOutlineVariant">#26000000</item>
+        <item name="colorError">#B3261E</item>
+        <item name="colorOnError">#FFFFFF</item>
+        <item name="android:colorBackground">#F7FAFD</item>
+        <item name="android:textColorPrimary">#0F1B22</item>
+        <item name="android:textColorSecondary">#4A5B63</item>
+        <item name="android:textColorHint">#74848C</item>
+
+        <item name="android:windowBackground">@drawable/bg_app_light</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+
+        <item name="appBackground">@drawable/bg_app_light</item>
+        <item name="glassFill">@color/light_glass_fill</item>
+        <item name="glassFillStrong">@color/light_glass_fill_strong</item>
+        <item name="glassStroke">@color/light_glass_stroke</item>
+        <item name="textPrimary">@color/light_text_primary</item>
+        <item name="textSecondary">@color/light_text_secondary</item>
+        <item name="textTertiary">@color/light_text_tertiary</item>
+        <item name="primaryAction">#0E7161</item>
+        <item name="chipFill">@color/light_chip_fill</item>
+        <item name="chipFillSelected">@color/light_chip_fill_selected</item>
+        <item name="chipStroke">@color/light_chip_stroke</item>
+        <item name="chipStrokeSelected">@color/light_chip_stroke_selected</item>
+        <item name="chipTextSelected">@color/light_chip_text_selected</item>
+        <item name="avatarFill">@color/light_avatar_fill</item>
+        <item name="avatarText">@color/light_avatar_text</item>
+        <item name="bubbleIn">@drawable/bg_bubble_in_light</item>
+        <item name="bubbleOut">@drawable/bg_bubble_out_light</item>
+        <item name="bubbleInText">@color/bubble_in_text_light</item>
+        <item name="bubbleOutText">@color/bubble_out_text_light</item>
+        <item name="bubbleStamp">@color/light_text_tertiary</item>
+        <item name="dotOnline">@color/light_dot_online</item>
+        <item name="dotOffline">@color/light_dot_offline</item>
+        <item name="dotWarn">@color/light_dot_warn</item>
+        <item name="accentText">@color/light_accent</item>
+        <item name="dangerText">@color/light_danger</item>
+        <item name="successText">@color/light_success</item>
+        <item name="dividerColor">@color/light_divider</item>
+        <item name="fieldFill">@color/light_field_fill</item>
+        <item name="fieldStroke">@color/light_field_stroke</item>
+        <item name="sheetBackground">@drawable/bg_sheet</item>
+        <item name="sheetSurface">@color/light_sheet_surface</item>
+    </style>
+
+    <!-- ═════════════════════════ warm paper ═════════════════════════ -->
+    <style name="Theme.SmsBridgeClient.Paper" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">#7A5C36</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#EADCC4</item>
+        <item name="colorOnPrimaryContainer">#2E2314</item>
+        <item name="colorSecondary">#7A5C36</item>
+        <item name="colorOnSecondary">#FFFFFF</item>
+        <item name="colorSurface">#FBF6EC</item>
+        <item name="colorSurfaceVariant">#E7DCC8</item>
+        <item name="colorSurfaceContainer">#FFFDF7</item>
+        <item name="colorSurfaceContainerLow">#FDF9F1</item>
+        <item name="colorSurfaceContainerHigh">#FFFDF7</item>
+        <item name="colorOnSurface">#2B2317</item>
+        <item name="colorOnSurfaceVariant">#5C5040</item>
+        <item name="colorOutline">#9C8F7B</item>
+        <item name="colorOutlineVariant">#296B4E24</item>
+        <item name="colorError">#A0341C</item>
+        <item name="colorOnError">#FFFFFF</item>
+        <item name="android:colorBackground">#FBF6EC</item>
+        <item name="android:textColorPrimary">#2B2317</item>
+        <item name="android:textColorSecondary">#5C5040</item>
+        <item name="android:textColorHint">#877A66</item>
+
+        <item name="android:windowBackground">@drawable/bg_app_paper</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+
+        <item name="appBackground">@drawable/bg_app_paper</item>
+        <item name="glassFill">@color/paper_glass_fill</item>
+        <item name="glassFillStrong">@color/paper_glass_fill_strong</item>
+        <item name="glassStroke">@color/paper_glass_stroke</item>
+        <item name="textPrimary">@color/paper_text_primary</item>
+        <item name="textSecondary">@color/paper_text_secondary</item>
+        <item name="textTertiary">@color/paper_text_tertiary</item>
+        <item name="primaryAction">#7A5C36</item>
+        <item name="chipFill">@color/paper_chip_fill</item>
+        <item name="chipFillSelected">@color/paper_chip_fill_selected</item>
+        <item name="chipStroke">@color/paper_chip_stroke</item>
+        <item name="chipStrokeSelected">@color/paper_chip_stroke_selected</item>
+        <item name="chipTextSelected">@color/paper_chip_text_selected</item>
+        <item name="avatarFill">@color/paper_avatar_fill</item>
+        <item name="avatarText">@color/paper_avatar_text</item>
+        <item name="bubbleIn">@drawable/bg_bubble_in_paper</item>
+        <item name="bubbleOut">@drawable/bg_bubble_out_paper</item>
+        <item name="bubbleInText">@color/bubble_in_text_paper</item>
+        <item name="bubbleOutText">@color/bubble_out_text_paper</item>
+        <item name="bubbleStamp">@color/paper_text_tertiary</item>
+        <item name="dotOnline">@color/paper_dot_online</item>
+        <item name="dotOffline">@color/paper_dot_offline</item>
+        <item name="dotWarn">@color/paper_dot_warn</item>
+        <item name="accentText">@color/paper_accent</item>
+        <item name="dangerText">@color/paper_danger</item>
+        <item name="successText">@color/paper_success</item>
+        <item name="dividerColor">@color/paper_divider</item>
+        <item name="fieldFill">@color/paper_field_fill</item>
+        <item name="fieldStroke">@color/paper_field_stroke</item>
+        <item name="sheetBackground">@drawable/bg_sheet</item>
+        <item name="sheetSurface">@color/paper_sheet_surface</item>
+    </style>
+</resources>

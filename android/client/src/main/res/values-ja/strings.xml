@@ -1,0 +1,201 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- ───────────────────────── app / chrome ───────────────────────── -->
+    <string name="app_name">SMS Bridge リーダー</string>
+    <string name="app_tagline">ペアリングしたサーバー側スマホのSMSを読む</string>
+
+    <string name="sync">同期</string>
+    <string name="sync_now">今すぐ同期</string>
+    <string name="syncing">同期中…</string>
+    <string name="pair_phone">サーバーをペアリング</string>
+    <string name="settings">設定</string>
+    <string name="about">このアプリについて</string>
+    <string name="export_all_csv">すべてCSVに書き出す</string>
+    <string name="clear_cache">ローカルキャッシュを消去</string>
+    <string name="back">戻る</string>
+    <string name="more_actions">その他の操作</string>
+    <string name="close">閉じる</string>
+    <string name="ok">OK</string>
+    <string name="cancel">キャンセル</string>
+    <string name="confirm">確定</string>
+    <string name="delete">削除</string>
+    <string name="rename">名前を変更</string>
+    <string name="not_available">利用できません</string>
+    <string name="meta_join">%1$s · %2$s</string>
+
+    <!-- ───────────────────────── filters ───────────────────────── -->
+    <string name="filter_all">すべて</string>
+    <string name="filter_inbox">受信</string>
+    <string name="filter_sent">送信済み</string>
+    <string name="filter_unread">未読</string>
+    <string name="chip_with_count">%1$s · %2$d</string>
+
+    <!-- ───────────────────────── devices ───────────────────────── -->
+    <string name="device_all">すべての端末</string>
+    <string name="device_re_pair">再ペアリングが必要</string>
+    <string name="device_not_synced">未同期</string>
+    <string name="device_battery">%1$d%%</string>
+    <string name="devices_empty_hint">ペアリング済みのサーバーはありません。「サーバーをペアリング」から開始してください。</string>
+    <string name="sync_this_phone">このサーバーを同期</string>
+    <string name="check_connection">接続を確認</string>
+    <string name="copy_address">アドレスをコピー</string>
+    <string name="connection_ok">接続OK · バッテリー %1$d%%</string>
+    <string name="connection_ok_plain">接続OK</string>
+    <string name="connection_failed">接続に失敗しました：%1$s</string>
+    <string name="remove_device_confirm">「%1$s」を削除しますか？このサーバーのキャッシュも削除されます。</string>
+    <string name="device_removed">「%1$s」を削除しました</string>
+    <string name="rename_title">サーバー名を変更</string>
+    <string name="renamed">名前を変更しました</string>
+    <string name="copy_done">コピーしました</string>
+
+    <!-- ───────────────────────── time ───────────────────────── -->
+    <string name="ago_just_now">たった今</string>
+    <string name="ago_minutes">%1$d 分前</string>
+    <string name="ago_hours">%1$d 時間前</string>
+    <string name="ago_days">%1$d 日前</string>
+    <string name="never_synced">未同期</string>
+    <string name="day_today">今日</string>
+    <string name="day_yesterday">昨日</string>
+    <string name="day_md">%1$d月%2$d日</string>
+    <string name="day_ymd">%1$d年%2$d月%3$d日</string>
+    <string name="stamp_sent">%1$s · 送信済み</string>
+
+    <!-- ───────────────────────── search ───────────────────────── -->
+    <string name="search_hint">番号または本文を検索</string>
+    <string name="search_clear">検索をクリア</string>
+
+    <!-- ───────────────────── conversations ───────────────────── -->
+    <string name="conv_empty_sms">（空のメッセージ）</string>
+    <string name="conv_sent_prefix">自分：%1$s</string>
+    <string name="conv_msgs">%1$d 件</string>
+    <string name="conv_sims">%1$d 枚のSIM</string>
+    <string name="conv_unread_desc">未読 %1$d 件</string>
+    <string name="sim_slot">SIM %1$d</string>
+    <string name="sim_slot_tail">SIM %1$d · %2$s</string>
+    <string name="sim_tail">下4桁 %1$s</string>
+    <string name="sim_all">すべてのSIM</string>
+    <string name="unknown_number">不明な番号</string>
+
+    <!-- verification-code (OTP) protection banner -->
+    <string name="vc_blocked_title">認証コード保護</string>
+    <string name="vc_blocked_body">認証コード保護が有効です · 端末が認証コードの SMS を第三者から隠しているため、ここには表示されません。端末の設定 → セキュリティ でオフにしてください。</string>
+    <string name="vc_blocked_dialog_title">認証コード保護が有効です</string>
+    <string name="vc_got_it">了解了</string>
+
+    <!-- ───────────────────────── empty states ───────────────────────── -->
+    <string name="empty_not_paired_title">サーバーが未ペアリングです</string>
+    <string name="empty_not_paired_desc">サーバー側スマホでSMS Bridgeを開いてサービスを有効にし、6桁のコードでペアリングしてください。</string>
+    <string name="empty_no_match_title">一致するメッセージはありません</string>
+    <string name="empty_no_match_desc">別のキーワードをお試しください。</string>
+    <string name="empty_no_messages_title">まだ同期されたメッセージはありません</string>
+    <string name="empty_no_messages_desc">同期をタップしてペアリングしたサーバーから取得してください。</string>
+    <string name="empty_view_title">このビューにはメッセージがありません</string>
+    <string name="empty_view_desc">別のフィルターを選ぶか、検索をクリアしてください。</string>
+    <string name="empty_loading">読み込み中…</string>
+
+    <!-- ───────────────────────── sync state ───────────────────────── -->
+    <string name="sync_interval_every">%1$d 分ごと</string>
+    <string name="sync_interval_off">自動同期はオフ</string>
+    <string name="sync_last_error">同期に失敗しました：%1$s</string>
+    <string name="sync_done_added">新着 %1$d 件を同期しました</string>
+    <string name="sync_done_none">最新の状態です</string>
+    <string name="sync_done_fail">同期に失敗しました</string>
+
+    <!-- ───────────────────────── thread ───────────────────────── -->
+    <string name="thread_menu_copy">番号をコピー</string>
+    <string name="thread_menu_export">この会話をCSVに書き出す</string>
+    <string name="thread_meta">%1$d 件 · 最終 %2$s</string>
+    <string name="thread_empty">この会話にはメッセージがありません</string>
+    <string name="thread_copied">番号をコピーしました</string>
+
+    <!-- ───────────────────────── pairing ───────────────────────── -->
+    <string name="pair_title">サーバーをペアリング</string>
+    <string name="pair_repair_title">サーバーを再ペアリング</string>
+    <string name="device_re_pair_action">再ペアリング</string>
+    <string name="server_show_all">すべてのサーバー</string>
+    <string name="server_only_this">このサーバーのみ</string>
+    <string name="pair_subtitle">サーバー側スマホで：SMS Bridge → サービス有効化 → ペアリングコード</string>
+    <string name="pair_repair_subtitle">「%1$s」の鍵を新しくします</string>
+    <string name="pair_tab_code">ペアリングコード</string>
+    <string name="pair_tab_import">既存の認証情報</string>
+    <string name="pair_name">サーバー側スマホの名前</string>
+    <string name="pair_name_note">端末内の表示名のみ（サーバーには送りません）</string>
+    <string name="pair_url">サーバーのアドレス</string>
+    <string name="pair_url_hint">https://&lt;サーバーのIP&gt;:8787</string>
+    <string name="pair_code">6桁のペアリングコード</string>
+    <string name="pair_code_note">有効期限は5分</string>
+    <string name="pair_client_id">client_id</string>
+    <string name="pair_token">token</string>
+    <string name="pair_import_hint">既存の認証情報ファイルから base_url / client_id / token をコピーしてください。認証情報は端末内に暗号化して保存されます。</string>
+    <string name="pair_repair_note">古い鍵は無効です。サーバー側スマホで新しいコードを発行してください。ローカルのキャッシュは保持されます。</string>
+    <string name="pair_name_locked">再ペアリング中は名前を変更できません</string>
+    <string name="pair_test">接続テスト</string>
+    <string name="pair_submit">ペアリングして同期</string>
+    <string name="pair_import_submit">インポートして同期</string>
+    <string name="pair_testing">接続中…</string>
+    <string name="pair_working">処理中…</string>
+    <string name="pair_probe_ok">接続成功 · %1$s · Android %2$s · バッテリー %3$d%% · ペアリング済み %4$d 件</string>
+    <string name="pair_fingerprint">証明書フィンガープリント %1$s</string>
+    <string name="pair_fingerprint_copied">フィンガープリントをコピーしました</string>
+    <string name="pair_success">「%1$s」をペアリングしました</string>
+    <string name="pair_import_success">「%1$s」をインポートしました</string>
+    <string name="pair_err_code_len">サーバー側スマホに表示された6桁のコードを入力してください</string>
+    <string name="pair_err_creds">client_id と token を入力してください</string>
+    <string name="pair_err_url">アドレスは https:// で始まる必要があります</string>
+    <string name="pair_err_url_empty">サーバーのアドレスを入力してください</string>
+    <string name="pair_err_name">このサーバー側スマホの名前を入力してください</string>
+    <string name="pair_err_bad_code">コードが間違っているか、期限切れです</string>
+    <string name="pair_err_cert">証明書が変更されました。サーバー側スマホで再ペアリングしてください</string>
+    <string name="pair_err_timeout">サーバーとの通信がタイムアウトしました</string>
+    <string name="pair_err_unreachable">サーバーに接続できません。Wi-Fi とアドレスを確認してください</string>
+    <string name="pair_err_auth">認証情報が拒否されました。このサーバーを再ペアリングしてください</string>
+    <string name="pair_err_unknown">失敗しました：%1$s</string>
+
+    <!-- ───────────────────────── settings ───────────────────────── -->
+    <string name="settings_title">設定</string>
+    <string name="settings_subtitle">外観・同期・ローカルデータ</string>
+    <string name="section_appearance">外観</string>
+    <string name="theme_label">テーマ</string>
+    <string name="theme_note">ダークガラス / クールホワイト / ペーパー</string>
+    <string name="theme_dark">ダーク</string>
+    <string name="theme_light">クールホワイト</string>
+    <string name="theme_paper">ペーパー</string>
+    <string name="lang_label">言語</string>
+    <string name="lang_note">すぐに反映されます</string>
+    <string name="lang_auto">自動</string>
+    <string name="lang_zh">简体中文</string>
+    <string name="lang_en">English</string>
+    <string name="lang_ja">日本語</string>
+    <string name="section_sync">同期</string>
+    <string name="interval_label">定期同期</string>
+    <string name="interval_off">オフ</string>
+    <string name="interval_note">Android のバックグラウンド同期は最短15分です</string>
+    <string name="minutes_value">%1$d 分</string>
+    <string name="pull_days_label">同期ごとの遡及</string>
+    <string name="pull_days_note">フル同期時に何日分を読み直すか</string>
+    <string name="days_value">%1$d 日</string>
+    <string name="keep_days_label">ローカル保存期間</string>
+    <string name="keep_forever">無期限</string>
+    <string name="keep_days_note">期限を過ぎたローカルコピーは自動で削除されます</string>
+    <string name="switch_sync_on_open">起動時に同期</string>
+    <string name="switch_sync_on_open_note">アプリを開いた直後に一度取得します</string>
+    <string name="switch_notify">新着SMSを通知</string>
+    <string name="switch_notify_note">新着SMSでシステム通知を出します</string>
+    <string name="notify_denied">通知の権限が拒否されました</string>
+    <string name="section_data">ローカルデータ</string>
+    <string name="stat_messages">メッセージ</string>
+    <string name="stat_unread">未読</string>
+    <string name="stat_last_sync">最終同期</string>
+    <string name="export_csv">CSVに書き出す</string>
+    <string name="export_done">%1$d 件を書き出しました</string>
+    <string name="export_failed">書き出しに失敗しました：%1$s</string>
+    <string name="clear_confirm_title">ローカルキャッシュを消去しますか？</string>
+    <string name="clear_confirm_msg">この端末に保存されたメッセージをすべて削除します。ペアリングしたサーバー側は変更されません。</string>
+    <string name="cleared">ローカルキャッシュを消去しました</string>
+    <string name="section_about">このアプリについて</string>
+    <string name="about_version">バージョン %1$s</string>
+    <string name="about_repo">github.com/tiny-andr/android-agent-sms-bridge</string>
+    <string name="about_security">通信：HTTPS（TOFU で固定した自己署名証明書）+ HMAC-SHA256 リクエスト署名。このアプリは手元のスマホのSMSデータベースを読み取らず、読み取り専用で、ペアリングしたサーバーとのみ通信します。</string>
+    <string name="about_storage">認証情報は端末内に暗号化して保存され、メッセージのキャッシュは外部に出ません。</string>
+</resources>

@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Theme attributes owned by the three client themes (dark glass / cool white /
+  warm paper). Layouts never hard-code a colour: they reference one of these, so
+  switching Theme.SmsBridgeClient{.Light,.Paper} repaints every screen.
+-->
+<resources>
+
+    <!-- page background (gradient + glow drawable, differs per theme) -->
+    <attr name="appBackground" format="reference" />
+
+    <!-- frosted surfaces -->
+    <attr name="glassFill" format="color" />
+    <attr name="glassFillStrong" format="color" />
+    <attr name="glassStroke" format="color" />
+
+    <!-- text ramp -->
+    <attr name="textPrimary" format="color" />
+    <attr name="textSecondary" format="color" />
+    <attr name="textTertiary" format="color" />
+
+    <!-- the one brand colour a badge / progress bar needs in code -->
+    <attr name="primaryAction" format="color" />
+
+    <!-- filter / sim / device chips -->
+    <attr name="chipFill" format="color" />
+    <attr name="chipFillSelected" format="color" />
+    <attr name="chipStroke" format="color" />
+    <attr name="chipStrokeSelected" format="color" />
+    <attr name="chipTextSelected" format="color" />
+
+    <!-- avatar tile -->
+    <attr name="avatarFill" format="color" />
+    <attr name="avatarText" format="color" />
+
+    <!-- message bubbles -->
+    <attr name="bubbleIn" format="reference" />
+    <attr name="bubbleOut" format="reference" />
+    <attr name="bubbleInText" format="color" />
+    <attr name="bubbleOutText" format="color" />
+    <attr name="bubbleStamp" format="color" />
+
+    <!-- status dots -->
+    <attr name="dotOnline" format="color" />
+    <attr name="dotOffline" format="color" />
+    <attr name="dotWarn" format="color" />
+
+    <!-- accents -->
+    <attr name="accentText" format="color" />
+    <attr name="dangerText" format="color" />
+    <attr name="successText" format="color" />
+    <attr name="dividerColor" format="color" />
+
+    <!-- inputs / search / sheets -->
+    <attr name="fieldFill" format="color" />
+    <attr name="fieldStroke" format="color" />
+    <attr name="sheetBackground" format="reference" />
+    <!-- fully opaque: a bottom sheet must never let the list show through -->
+    <attr name="sheetSurface" format="color" />
+</resources>

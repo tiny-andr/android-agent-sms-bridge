@@ -6,15 +6,24 @@
 SMS データベースはリクエスト時または新着 SMS の到着時にだけ参照されます。任意のプッシュ通知を
 有効にしない限り、ポーリングループはありません。
 
-このリポジトリには 2 つのクライアントが入っています。
+このリポジトリには 3 つのアプリが入っています。
 
 | コンポーネント | 内容 |
 |---|---|
 | [android/](android/) | スマホアプリ：HTTPS で SMS API を提供 |
+| [android/client/](android/client/) | 閲覧用 APK：**別の**スマホに入れて、ペアリング済み端末の SMS を読む |
 | [windows-rust/](windows-rust/) | Windows クライアント（Tauri 2、システム WebView2）：ペアリング済み端末から同期して閲覧 |
 
-各リリースには APK を添付し、Windows クライアントが更新されたときは
-`Windows-SMS-Bridge-Setup-x.y.z.exe` も添付します。どちらもこのリポジトリのリリースから自動更新します。
+各リリースには役割ごとに名前を付けた 3 つの成果物を添付します。
+
+| 成果物 | 内容 |
+|---|---|
+| `SMSBridge-Server-Android-x.y.z.apk` | SMS API を提供するサーバー側アプリ |
+| `SMSBridge-Client-Android-x.y.z.apk` | 2 台目のスマホ用の閲覧アプリ |
+| `Windows-SMSBridge-Client-Setup-x.y.z.exe` | Windows クライアント |
+
+サーバー側アプリと Windows クライアントはこのリポジトリのリリースから自動更新します。
+閲覧用 APK は手動インストールです（同じ署名なら上書き更新でき、データは残ります）。
 
 ```
 ┌─────────────┐    HTTP + HMAC-SHA256    ┌──────────────┐
@@ -22,6 +31,14 @@ SMS データベースはリクエスト時または新着 SMS の到着時に�
 │ SMS Bridge  │     LAN / トンネル        │ CLI または MCP │
 └─────────────┘                          └──────────────┘
 ```
+
+<p align="center">
+  <img src="docs/smsbridge-server-android.png" height="520" alt="SMS Bridge サーバーアプリ" />
+  <img src="docs/smsbridge-client-android.png" height="520" alt="2 台目のスマホの閲覧アプリ" />
+</p>
+<p align="center">
+  <img src="docs/smsbridge-client-windows.png" width="760" alt="Windows クライアント" />
+</p>
 
 ## エージェントのペアリング
 
@@ -54,6 +71,20 @@ python mcp\smsctl.py otp --days 1        # 認証コードのみ、本文はマ�
 
 スマートフォン側の「ペアリング」画面では、各エージェントの最終アクセス時刻・リクエスト数・IP を確認でき、
 即座に無効化できます。連携の詳細は [AGENT.md](AGENT.md)、プロトコル仕様は [API.md](API.md)。
+
+## 別のスマホから SMS を読む（閲覧用アプリ）
+
+SMS Bridge は 1 台のスマホで動かし、この APK は**もう 1 台**の同じ Wi-Fi 上のスマホに入れて読みます。
+SMS 権限は不要で、ペアリング済み端末の HTTPS API を読むだけです。
+
+1. インストール：`adb install -r android\client\build\outputs\apk\debug\client-debug.apk`
+   （または Release の `SMSBridge-Client-Android-x.y.z.apk`）
+2. サーバー側スマホ：SMS Bridge → **サービスを有効化** → **ペアリング** → 6 桁コードを控える
+3. 閲覧側スマホ：**サーバーをペアリング** → サーバーのアドレス `https://<サーバー側スマホの IP>:8787` →
+   **接続テスト**（証明書フィンガープリントを照合）→ コード入力 → **ペアリングして同期**
+4. 一覧・検索・SIM スロット絞り込み・スレッド表示。新着はバックグラウンドで 15 分間隔以上に同期し通知
+
+機能の対応表と意図的な差異は [docs/android-client.md](docs/android-client.md) を参照。
 
 ## インストールと初回起動
 

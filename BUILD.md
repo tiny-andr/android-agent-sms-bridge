@@ -89,6 +89,27 @@ Install on a phone:
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
+## Reader APK (`android/client`)
+
+The reader is a second application module in the same Gradle project, so it uses the same JDK/SDK/
+Gradle and the same `local.properties`. It has its own applicationId
+(`com.tinyandr.smsbridge.client`) and does not need the TLS keystore the server app requires.
+
+```bash
+gradle -p android :client:assembleDebug     # android/client/build/outputs/apk/debug/client-debug.apk
+gradle -p android :client:testDebugUnitTest # JVM tests incl. a local HTTPS server, no phone needed
+gradle -p android :client:assembleRelease   # needs android/keystore/release.p12, like the server app
+```
+
+Install and pair:
+```bash
+adb install -r android/client/build/outputs/apk/debug/client-debug.apk
+# in the app: Pair phone -> https://<server-phone-ip>:8787 -> test connection -> 6-digit code
+```
+
+Design notes, the Windows-client parity matrix and the intentional differences are in
+[docs/android-client.md](docs/android-client.md).
+
 ## For AI agents
 
 If you are an agent and this machine has no Android toolchain, **set it up yourself** instead of
@@ -119,7 +140,7 @@ Requirements: Rust with the MSVC toolchain, plus Node.js for the Tauri CLI.
 cd windows-rust
 cargo build --release    # binary only: target\release\Windows SMS Bridge.exe
 npm install              # once: @tauri-apps/cli (pulls the NSIS bundler)
-npm run dist             # installer: target\release\bundle\nsis\Windows-SMS-Bridge-Setup-<ver>.exe
+npm run dist             # installer: target\release\bundle\nsis\Windows-SMSBridge-Client-Setup-<ver>.exe
 ```
 
 `npm run dist` also renames the packager's default output
@@ -134,6 +155,12 @@ current Windows account.
 `windows-rust/README.build.md` documents the config keys, the measurement and
 parity scripts, and the verification commands.
 
-Both clients update themselves from this repository's GitHub Releases, so a release
-must be tagged `vX.Y.Z` and carry both `SmsBridge-X.Y.Z.apk` and
-`Windows-SMS-Bridge-Setup-X.Y.Z.exe` — each app picks its own asset by filename.
+Every app updates itself from this repository's GitHub Releases (the reader APK is the
+exception: it is installed manually). A release must be tagged `vX.Y.Z` and carry all
+three artifacts, each picked by filename:
+
+| Artifact | Purpose |
+|---|---|
+| `SMSBridge-Server-Android-X.Y.Z.apk` | phone app that serves the API |
+| `SMSBridge-Client-Android-X.Y.Z.apk` | second phone that reads from it |
+| `Windows-SMSBridge-Client-Setup-X.Y.Z.exe` | Windows desktop client |

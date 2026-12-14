@@ -597,7 +597,7 @@ $oldExe = Resolve-FirstExisting @(
     (Join-Path $oldUnpacked 'Windows SMS Bridge.exe'),
     (Join-Path $oldUnpacked 'windows-sms-bridge.exe')
 )
-$oldInstaller = Resolve-LatestFile (Join-Path $OldRoot 'dist') 'Windows-SMS-Bridge-Setup-*.exe'
+$oldInstaller = Resolve-LatestFile (Join-Path $OldRoot 'dist') 'Windows-SMSBridge-Client-Setup-*.exe'
 
 $newRelease = Join-Path $NewRoot 'target\release'
 $newExe = Resolve-FirstExisting @(

@@ -67,7 +67,11 @@ class UpdateManager(private val context: Context) {
                 for (i in 0 until assets.length()) {
                     val a = assets.getJSONObject(i)
                     val name = a.optString("name")
-                    if (!name.startsWith("SmsBridge-") || !name.endsWith(".apk")) continue
+                    // Only the server APK: the reader's APK ships in the same
+                    // release and must never be installed over this app.
+                    if (!name.startsWith("SMSBridge-Server-Android-") ||
+                        !name.endsWith(".apk")
+                    ) continue
                     val digest = a.optString("digest")
                     picked = Asset(
                         name = name,
