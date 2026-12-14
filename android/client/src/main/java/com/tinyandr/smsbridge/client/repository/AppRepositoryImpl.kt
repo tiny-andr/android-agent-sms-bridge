@@ -91,7 +91,11 @@ class AppRepositoryImpl(context: Context) : AppRepository {
         val creds = api.pair(
             url = probed.baseUrl,
             code = code,
-            name = name.ifBlank { existing?.name ?: defaultClientName(probed.health) },
+            // The phone's pairing list is about *clients*, so introduce this
+            // device by its own model — like the Windows client sends its
+            // COMPUTERNAME. The typed name is a local label for the server and
+            // must never be sent (the field's helper text promises that).
+            name = thisDeviceName(),
             expectedFingerprint = probed.fingerprint,
         )
         val now = System.currentTimeMillis()
@@ -352,8 +356,16 @@ class AppRepositoryImpl(context: Context) : AppRepository {
     private fun defaultName(health: HealthInfo): String =
         health.model.ifBlank { DEFAULT_PHONE_NAME }
 
-    private fun defaultClientName(health: HealthInfo): String =
-        health.model.ifBlank { DEFAULT_CLIENT_NAME }
+    /** Name this client shows up under in the server's pairing list. */
+    private fun thisDeviceName(): String {
+        val manufacturer = android.os.Build.MANUFACTURER?.trim().orEmpty()
+        val model = android.os.Build.MODEL?.trim().orEmpty()
+        return when {
+            model.isEmpty() -> DEFAULT_CLIENT_NAME
+            manufacturer.isEmpty() || model.startsWith(manufacturer, ignoreCase = true) -> model
+            else -> "$manufacturer $model"
+        }
+    }
 
     private companion object {
         /** Cap for the `messages` flow; the UI only derives conversations from it. */

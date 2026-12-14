@@ -35,3 +35,6 @@ Thumbs.db
 
 # Scratch files (UI dumps, one-off scripts) - never committed
 tmp/
+
+# Release-note / commit-message scratch files
+.tmp-*

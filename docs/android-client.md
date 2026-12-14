@@ -53,6 +53,10 @@
 3. 常见失败：配对码错误/过期（重新生成）、证书变了（手机重装过 App，需重新配对）、超时（两台手机不在同一 Wi-Fi / 服务未启动）、连不上（IP 或端口不对）。
 4. 配对成功后自动做一次全量同步；之后每次启动按需增量同步。
 
+名字的归属：配对页填的「短信桥手机服务端名称」只存在本机（顶部设备芯片上显示的那个名字），不会发给服务端；
+服务端「配对管理」里这个客户端显示的是它自己的机型（如 `OPPO PKB110`），和 Windows 客户端用电脑名一个道理。
+重新配对沿用原备注，服务端侧会生成一个新的客户端条目，旧条目可在服务端删掉。
+
 ## 5. 构建
 
 ```powershell
@@ -66,16 +70,16 @@ android\client\build\outputs\apk\debug\client-debug.apk
 gradle -p android :client:assembleRelease --no-daemon
 
 # 或者用仓库根目录的打包脚本，直接落到 dist\
-.\build.ps1 -Reader          # -> dist\SMSBridge-Client-Android-2.2.1.apk
+.\build.ps1 -Reader          # -> dist\SMSBridge-Client-Android-2.2.2.apk
 ```
 
-版本号跟随仓库大版本（当前 `2.2.1`，`versionCode = 221`），与另外两个产物同一 Release 发布：
+版本号跟随仓库大版本（当前 `2.2.2`，`versionCode = 222`），与另外两个产物同一 Release 发布：
 
 | 产物 | 说明 |
 |---|---|
-| `SMSBridge-Server-Android-2.2.1.apk` | 服务端 App |
-| `SMSBridge-Client-Android-2.2.1.apk` | 本文档说的查短信客户端 |
-| `Windows-SMSBridge-Client-Setup-2.2.1.exe` | Windows 客户端 |
+| `SMSBridge-Server-Android-2.2.2.apk` | 服务端 App |
+| `SMSBridge-Client-Android-2.2.2.apk` | 本文档说的查短信客户端 |
+| `Windows-SMSBridge-Client-Setup-2.2.2.exe` | Windows 客户端 |
 
 ## 6. 验证（测试）
 
