@@ -121,6 +121,18 @@ class FakeClientStore(
         return changed
     }
 
+    override fun markAllSeen(phoneId: String?): Int {
+        var changed = 0
+        storedRows.entries.forEach { (key, message) ->
+            val matches = phoneId == null || key.first == phoneId
+            if (matches && !message.seen) {
+                storedRows[key] = message.copy(seen = true)
+                changed++
+            }
+        }
+        return changed
+    }
+
     override fun clearMessages(phoneId: String?) {
         if (phoneId == null) {
             storedRows.clear()

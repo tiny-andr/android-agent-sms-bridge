@@ -286,6 +286,13 @@ class AppRepositoryImpl(context: Context) : AppRepository {
             }
         }
 
+    override suspend fun markAllSeen() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            store.markAllSeen(null)
+            refreshLocked()
+        }
+    }
+
     override suspend fun thread(
         phoneId: String?,
         address: String,

@@ -125,6 +125,21 @@ class SyncEngineImplTest {
             return changed
         }
 
+        override fun markAllSeen(phoneId: String?): Int {
+            var changed = 0
+            for ((id, bucket) in messages) {
+                if (phoneId != null && id != phoneId) continue
+                for (i in bucket.indices) {
+                    val message = bucket[i]
+                    if (!message.seen) {
+                        bucket[i] = message.copy(seen = true)
+                        changed++
+                    }
+                }
+            }
+            return changed
+        }
+
         override fun clearMessages(phoneId: String?) {
             if (phoneId == null) messages.clear() else messages.remove(phoneId)
         }

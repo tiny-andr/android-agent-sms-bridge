@@ -61,6 +61,9 @@ interface AppRepository {
     /** Mark every message of [address] as seen (local only). */
     suspend fun markSeen(phoneId: String?, address: String)
 
+    /** Mark every cached message of every paired server as seen (local only). */
+    suspend fun markAllSeen()
+
     suspend fun thread(phoneId: String?, address: String, limit: Int = 2000): List<SmsMessage>
 
     suspend fun updateSettings(transform: (Settings) -> Settings): Settings

@@ -63,8 +63,12 @@ class PairActivity : AppCompatActivity() {
         val seedUrl = repairDevice?.url?.ifEmpty { null }
             ?: repo.phones.value.firstOrNull()?.url?.ifEmpty { null }
         if (!seedUrl.isNullOrEmpty()) {
-            binding.etUrl.setText(seedUrl)
-            binding.etImportUrl.setText(seedUrl)
+            // The scheme is a fixed prefix on the field; only host:port is typed.
+            val hostPort = seedUrl
+                .replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+                .trimEnd('/')
+            binding.etUrl.setText(hostPort)
+            binding.etImportUrl.setText(hostPort)
         }
         repairDevice?.let { binding.etName.setText(it.name) }
 
@@ -320,8 +324,10 @@ class PairActivity : AppCompatActivity() {
         var url = raw?.trim().orEmpty()
         if (url.isEmpty()) return null
         if (url.startsWith("http://", ignoreCase = true)) return null
-        if (!url.startsWith("https://", ignoreCase = true)) url = "https://$url"
-        return url.trimEnd('/')
+        // The field shows a fixed https:// prefix; tolerate a pasted scheme too.
+        url = url.replaceFirst(Regex("^https://", RegexOption.IGNORE_CASE), "")
+        if (url.isEmpty()) return null
+        return "https://" + url.trimEnd('/')
     }
 
     private fun readableError(t: Throwable): String {

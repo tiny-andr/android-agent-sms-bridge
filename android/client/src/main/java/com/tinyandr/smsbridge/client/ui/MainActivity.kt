@@ -410,6 +410,9 @@ class MainActivity : AppCompatActivity() {
                 R.id.action_pair -> pairLauncher.launch(PairActivity.intent(this, null))
                 R.id.action_settings -> startActivity(SettingsActivity.intent(this))
                 R.id.action_about -> AboutDialog.show(this)
+                R.id.action_mark_all_seen -> viewModel.markAllSeen {
+                    Render.toast(this, getString(R.string.mark_all_seen_done))
+                }
                 R.id.action_export -> csvLauncher.launch(CsvExport.fileName("sms-export"))
                 R.id.action_clear -> confirmClear()
                 else -> return@setOnMenuItemClickListener false

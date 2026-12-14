@@ -176,6 +176,13 @@ class StoreImpl(context: Context) : ClientStore {
         return dbHelper.writableDatabase.update(MESSAGES, values, where, args)
     }
 
+    override fun markAllSeen(phoneId: String?): Int {
+        val values = ContentValues().apply { put(SEEN, 1) }
+        val where = if (phoneId == null) "$SEEN = 0" else "$SEEN = 0 AND $PHONE_ID = ?"
+        val args = if (phoneId == null) null else arrayOf(phoneId)
+        return dbHelper.writableDatabase.update(MESSAGES, values, where, args)
+    }
+
     override fun clearMessages(phoneId: String?) {
         val db = dbHelper.writableDatabase
         if (phoneId == null) db.delete(MESSAGES, null, null)

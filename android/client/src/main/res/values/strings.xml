@@ -17,6 +17,8 @@
     <string name="about">About</string>
     <string name="export_all_csv">Export all as CSV</string>
     <string name="clear_cache">Clear local cache</string>
+    <string name="mark_all_seen">Mark all as read</string>
+    <string name="mark_all_seen_done">All messages marked as read</string>
     <string name="back">Back</string>
     <string name="more_actions">More actions</string>
     <string name="close">Close</string>
@@ -126,7 +128,7 @@
     <string name="pair_name">Server phone name</string>
     <string name="pair_name_note">Local label only, not sent to the server</string>
     <string name="pair_url">Server address</string>
-    <string name="pair_url_hint">https://&lt;server IP&gt;:8787</string>
+    <string name="pair_url_hint">e.g. 192.168.1.5:8787</string>
     <string name="pair_code">6-digit pairing code</string>
     <string name="pair_code_note">Valid for 5 minutes</string>
     <string name="pair_client_id">client_id</string>
@@ -201,6 +203,6 @@
     <string name="about_version">Version %1$s</string>
     <string name="about_repo">github.com/tiny-andr/android-agent-sms-bridge</string>
     <string name="about_repo_url" translatable="false">https://github.com/tiny-andr/android-agent-sms-bridge</string>
-    <string name="about_security">Transport: HTTPS with a pinned self-signed certificate (TOFU) plus HMAC-SHA256 request signatures. This app never reads the SMS database of the phone you are holding — it is read-only and only talks to the paired server.</string>
+    <string name="about_security">Transport: HTTPS with a pinned self-signed certificate (TOFU) plus HMAC-SHA256 request signatures. This app never reads the SMS database of the phone you are holding — it only talks to the paired server.</string>
     <string name="about_storage">Credentials are stored encrypted on this phone; the message cache never leaves it.</string>
 </resources>

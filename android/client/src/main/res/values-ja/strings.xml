@@ -13,6 +13,8 @@
     <string name="about">このアプリについて</string>
     <string name="export_all_csv">すべてCSVに書き出す</string>
     <string name="clear_cache">ローカルキャッシュを消去</string>
+    <string name="mark_all_seen">すべて既読にする</string>
+    <string name="mark_all_seen_done">すべて既読にしました</string>
     <string name="back">戻る</string>
     <string name="more_actions">その他の操作</string>
     <string name="close">閉じる</string>
@@ -122,7 +124,7 @@
     <string name="pair_name">サーバー側スマホの名前</string>
     <string name="pair_name_note">端末内の表示名のみ（サーバーには送りません）</string>
     <string name="pair_url">サーバーのアドレス</string>
-    <string name="pair_url_hint">https://&lt;サーバーのIP&gt;:8787</string>
+    <string name="pair_url_hint">例: 192.168.1.5:8787</string>
     <string name="pair_code">6桁のペアリングコード</string>
     <string name="pair_code_note">有効期限は5分</string>
     <string name="pair_client_id">client_id</string>
@@ -196,6 +198,6 @@
     <string name="section_about">このアプリについて</string>
     <string name="about_version">バージョン %1$s</string>
     <string name="about_repo">github.com/tiny-andr/android-agent-sms-bridge</string>
-    <string name="about_security">通信：HTTPS（TOFU で固定した自己署名証明書）+ HMAC-SHA256 リクエスト署名。このアプリは手元のスマホのSMSデータベースを読み取らず、読み取り専用で、ペアリングしたサーバーとのみ通信します。</string>
+    <string name="about_security">通信：HTTPS（TOFU で固定した自己署名証明書）+ HMAC-SHA256 リクエスト署名。このアプリは手元のスマホのSMSデータベースを読み取らず、ペアリングしたサーバーとのみ通信します。</string>
     <string name="about_storage">認証情報は端末内に暗号化して保存され、メッセージのキャッシュは外部に出ません。</string>
 </resources>

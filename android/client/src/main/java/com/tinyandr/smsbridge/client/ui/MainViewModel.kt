@@ -167,6 +167,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun markAllSeen(onDone: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            runCatching { repo.markAllSeen() }
+            onDone?.invoke()
+        }
+    }
+
     /** Re-probe the phone's certificate/health without re-pairing. */
     fun refreshHealth(phoneId: String, onDone: (HealthInfo?) -> Unit) {
         viewModelScope.launch {

@@ -13,6 +13,8 @@
     <string name="about">关于</string>
     <string name="export_all_csv">导出全部为 CSV</string>
     <string name="clear_cache">清空本地缓存</string>
+    <string name="mark_all_seen">一键已读全部短信</string>
+    <string name="mark_all_seen_done">已全部标为已读</string>
     <string name="back">返回</string>
     <string name="more_actions">更多操作</string>
     <string name="close">关闭</string>
@@ -122,7 +124,7 @@
     <string name="pair_name">短信桥手机服务端名称</string>
     <string name="pair_name_note">仅本机备注，不会发给服务端</string>
     <string name="pair_url">服务端地址</string>
-    <string name="pair_url_hint">https://&lt;服务端IP&gt;:8787</string>
+    <string name="pair_url_hint">例如 192.168.1.5:8787</string>
     <string name="pair_code">6 位配对码</string>
     <string name="pair_code_note">5 分钟内有效</string>
     <string name="pair_client_id">client_id</string>
@@ -196,6 +198,6 @@
     <string name="section_about">关于</string>
     <string name="about_version">版本 %1$s</string>
     <string name="about_repo">github.com/tiny-andr/android-agent-sms-bridge</string>
-    <string name="about_security">传输：HTTPS（服务端自签名证书按 TOFU 固定）+ HMAC-SHA256 请求签名。本 App 不读取这台手机的短信，只读，只与已配对服务端通信。</string>
+    <string name="about_security">传输：HTTPS（服务端自签名证书按 TOFU 固定）+ HMAC-SHA256 请求签名。本 App 不读取这台手机的短信，只与已配对服务端通信。</string>
     <string name="about_storage">凭据加密保存在本机，短信缓存不外传。</string>
 </resources>

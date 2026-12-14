@@ -41,6 +41,10 @@ interface ClientStore {
     fun messagesFor(phoneId: String?, address: String, limit: Int): List<SmsMessage>
 
     fun markSeen(phoneId: String?, address: String): Int
+
+    /** Mark every cached message as seen (local only); returns the rows changed. */
+    fun markAllSeen(phoneId: String?): Int
+
     fun clearMessages(phoneId: String?)
 
     /** Delete cached rows older than [keepDays] days; 0 keeps everything. */

@@ -76,7 +76,7 @@ python mcp\smsctl.py otp --days 1        # 只要验证码，正文打码
 1. 安装：`adb install -r android\client\build\outputs\apk\debug\client-debug.apk`（或 Release 里的
    `SMSBridge-Client-Android-x.y.z.apk`）
 2. 服务端手机：短信桥 → **启用服务** → **配对管理** → 记下 6 位配对码（5 分钟、一次性）
-3. 查短信手机：打开 App → **配对服务端** → 服务端地址填 `https://<服务端手机IP>:8787` → 点**测试连接**
+3. 查短信手机：打开 App → **配对服务端** → 服务端地址填 `<服务端手机IP>:8787`（`https://` 已固定）→ 点**测试连接**
    （可核对证书指纹）→ 填配对码 → **配对并同步**
 4. 之后在列表里搜索 / 按卡槽筛选 / 看会话；新短信在后台按 15 分钟起同步并发通知
 

@@ -80,7 +80,7 @@ from it. It never needs SMS permission — it only speaks the pinned HTTPS API.
 1. Install: `adb install -r android\client\build\outputs\apk\debug\client-debug.apk` (or
    `SMSBridge-Client-Android-x.y.z.apk` from Releases)
 2. Server phone: SMS Bridge → **Enable service** → **Pairing** → note the 6-digit code
-3. Reader phone: **Pair server** → server address `https://<server-phone-ip>:8787` → **Test connection**
+3. Reader phone: **Pair server** → server address `<server-phone-ip>:8787` (the `https://` prefix is fixed) → **Test connection**
    (compare the certificate fingerprint) → enter the code → **Pair and sync**
 4. Search, filter by SIM slot and read threads; new SMS syncs in the background (15-minute minimum)
    and raises a notification

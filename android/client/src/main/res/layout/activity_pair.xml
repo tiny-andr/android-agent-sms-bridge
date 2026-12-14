@@ -114,6 +114,7 @@
                 android:layout_marginTop="10dp"
                 android:hint="@string/pair_url"
                 app:boxBackgroundMode="outline"
+                app:prefixText="https://"
                 app:helperText="@string/pair_url_hint">
 
                 <com.google.android.material.textfield.TextInputEditText
@@ -189,7 +190,8 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:hint="@string/pair_url"
-                app:boxBackgroundMode="outline">
+                app:boxBackgroundMode="outline"
+                app:prefixText="https://">
 
                 <com.google.android.material.textfield.TextInputEditText
                     android:id="@+id/etImportUrl"
