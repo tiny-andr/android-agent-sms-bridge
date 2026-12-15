@@ -1,6 +1,6 @@
 [package]
 name = "windows-sms-bridge"
-version = "2.2.2"
+version = "2.2.3"
 edition = "2021"
 rust-version = "1.77"
 description = "Windows client for the Android SMS bridge (短信桥)"
@@ -13,7 +13,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico"] }
 tauri-plugin-dialog = "2"
-tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
 
 serde = { version = "1", features = ["derive"] }

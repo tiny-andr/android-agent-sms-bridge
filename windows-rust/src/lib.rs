@@ -25,5 +25,6 @@ pub mod shell_ops;
 pub mod smsbridge;
 pub mod store;
 pub mod sync;
+pub mod toast;
 pub mod tray;
 pub mod updater;

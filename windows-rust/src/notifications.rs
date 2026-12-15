@@ -1,77 +1,86 @@
-//! New-SMS desktop notifications — ported from `notifyNewMessages` in
-//! `windows/main.js`: only when there were new messages, the setting is on, and
-//! the window is hidden. Up to three inbox messages per phone are considered,
-//! the newest first, and the first one provides the body (120 chars).
+//! New-SMS desktop toasts.
+//!
+//! The sync engine decides *which* inbox rows are new (see `SyncOutcome::new_inbox`
+//! and the `notifySmsId` watermark in `sync.rs`); this module only turns those
+//! rows into cards for the bottom-right toast window (`toast.rs`).
+//!
+//! Unlike the old system notification, cards are shown whether or not the main
+//! window is in the background, and the `notifyNew` setting still switches the
+//! whole thing off.
 
+use serde_json::Value;
 use tauri::Manager;
 
 use crate::app::AppState;
 use crate::i18n::t;
-use tauri_plugin_notification::NotificationExt;
+use crate::sync::SyncOutcome;
+use crate::toast::{self, NewToast};
 
-pub fn notify_new_messages(app: &tauri::AppHandle, added: u64, results: &[(String, u64)]) {
-    if added == 0 {
-        return;
-    }
-    let state = app.state::<AppState>();
-    let (notify_new, visible) = {
-        let store = state.store.lock().unwrap();
-        let notify = store.setting_bool("notifyNew", true);
-        (notify, window_visible(app))
-    };
-    if !notify_new || visible {
-        return;
-    }
+/// Longer messages are cut in the card body (the full text stays in the store).
+const MAX_BODY_CHARS: usize = 180;
 
-    let mut fresh = Vec::new();
-    for (phone_id, phone_added) in results {
-        if *phone_added == 0 {
-            continue;
+pub fn notify_new_messages(app: &tauri::AppHandle, results: &[(String, SyncOutcome)]) {
+    // Fresh inbox rows produced by this sync round. `new_inbox` is computed and
+    // consumed once; it is never persisted, so re-rendering or restarting can't
+    // replay an old toast.
+    let mut fresh: Vec<(String, Value)> = Vec::new();
+    for (phone_id, outcome) in results {
+        for msg in &outcome.new_inbox {
+            fresh.push((phone_id.clone(), msg.clone()));
         }
-        let store = state.store.lock().unwrap();
-        let list: Vec<serde_json::Value> = store
-            .messages_of(phone_id)
-            .into_iter()
-            .filter(|m| m.get("type").and_then(|v| v.as_str()) == Some("inbox"))
-            .take(3)
-            .collect();
-        fresh.extend(list);
     }
-    let Some(first) = fresh.first() else {
+    if fresh.is_empty() {
         return;
-    };
-
-    let address = first
-        .get("address")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let title = if added == 1 {
-        t("新短信 · {addr}", &[("addr", &address)])
-    } else {
-        t("{n} 条新短信", &[("n", &added.to_string())])
-    };
-    let body: String = first
-        .get("body")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .chars()
-        .take(120)
-        .collect();
-
-    if let Err(err) = app
-        .notification()
-        .builder()
-        .title(title)
-        .body(body)
-        .show()
-    {
-        eprintln!("[notify] {err}");
     }
-}
 
-fn window_visible(app: &tauri::AppHandle) -> bool {
-    app.get_webview_window("main")
-        .map(|window| window.is_visible().unwrap_or(false))
-        .unwrap_or(false)
+    let enabled = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().unwrap();
+        store.setting_bool("notifyNew", true)
+    };
+    if !enabled {
+        return;
+    }
+
+    // Oldest first: ToastStack pushes on top, so the newest SMS ends up on top
+    // and, when more than five arrive at once, the five newest are kept.
+    fresh.sort_by_key(|(_, msg)| msg.get("id").and_then(|v| v.as_i64()).unwrap_or(0));
+
+    for (phone_id, msg) in fresh {
+        let address = msg
+            .get("address")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let body: String = msg
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(MAX_BODY_CHARS)
+            .collect();
+        let body = if body.is_empty() {
+            t("（空短信）", &[])
+        } else {
+            body
+        };
+        let shown_address = if address.trim().is_empty() {
+            t("未知号码", &[])
+        } else {
+            address.clone()
+        };
+        let title = t("新短信 · {addr}", &[("addr", &shown_address)]);
+        let date = msg.get("date").and_then(|v| v.as_i64()).unwrap_or(0);
+        toast::push(
+            app,
+            NewToast {
+                phone_id,
+                address,
+                title,
+                body,
+                date,
+            },
+        );
+    }
 }

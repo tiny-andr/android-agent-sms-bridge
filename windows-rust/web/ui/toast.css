@@ -1,0 +1,237 @@
+/*
+ * toast.css — bottom-right SMS cards (toast window only).
+ *
+ * Geometry must match src/toast.rs: the window is a transparent 396px-wide
+ * strip with 20px side padding, 14px top and 24px bottom padding, holding up to
+ * five 356x92 cards separated by 10px gaps. The transparent padding leaves room
+ * for the drop shadow and the slide-in animation.
+ */
+:root {
+  --card-bg: linear-gradient(158deg, rgba(42, 46, 70, 0.985) 0%, rgba(25, 28, 44, 0.985) 55%, rgba(17, 19, 30, 0.985) 100%);
+  --card-border: rgba(255, 255, 255, 0.10);
+  --card-border-hover: rgba(255, 255, 255, 0.18);
+  --card-highlight: rgba(255, 255, 255, 0.07);
+  --fg: #f3f4fa;
+  --fg-dim: rgba(240, 243, 252, 0.64);
+  --time: rgba(240, 243, 252, 0.46);
+  --close-bg: rgba(255, 255, 255, 0.08);
+  --close-hover: rgba(255, 255, 255, 0.2);
+  --close-fg: rgba(240, 243, 252, 0.74);
+  --accent: #7d8cff;
+  --accent-2: #b78cff;
+  --ring: rgba(125, 140, 255, 0.55);
+  --shadow: 0 10px 20px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.30);
+  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Yu Gothic UI", "Meiryo UI", system-ui, sans-serif;
+}
+
+:root[data-theme="light"] {
+  --card-bg: linear-gradient(158deg, #ffffff 0%, #f7f8fd 55%, #eef0f9 100%);
+  --card-border: rgba(20, 24, 60, 0.10);
+  --card-border-hover: rgba(20, 24, 60, 0.2);
+  --card-highlight: rgba(255, 255, 255, 0.95);
+  --fg: #171a2b;
+  --fg-dim: rgba(23, 26, 43, 0.68);
+  --time: rgba(23, 26, 43, 0.48);
+  --close-bg: rgba(20, 24, 60, 0.06);
+  --close-hover: rgba(20, 24, 60, 0.15);
+  --close-fg: rgba(23, 26, 43, 0.66);
+  --accent: #5c6cf0;
+  --accent-2: #9a6bff;
+  --ring: rgba(92, 108, 240, 0.55);
+  --shadow: 0 10px 22px rgba(20, 24, 60, 0.22), 0 2px 6px rgba(20, 24, 60, 0.14);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+body {
+  font-family: var(--font);
+  color: var(--fg);
+  cursor: default;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+#stack {
+  position: absolute;
+  top: 14px;
+  left: 20px;
+  right: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ---------------------------------------------------------------- card ── */
+
+.card {
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: 92px;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 13px 24px 12px 13px;
+  border-radius: 16px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  box-shadow: var(--shadow), inset 0 1px 0 var(--card-highlight);
+  overflow: hidden;
+  cursor: pointer;
+  outline: none;
+  animation: card-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  transition: border-color 150ms ease;
+}
+
+.card:hover { border-color: var(--card-border-hover); }
+
+.card:focus-visible {
+  border-color: var(--ring);
+  box-shadow: var(--shadow), 0 0 0 2px var(--ring);
+}
+
+.card.leaving {
+  pointer-events: none;
+  animation: card-out 180ms ease-in forwards;
+}
+
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.975); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes card-out {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to   { opacity: 0; transform: translateY(8px) scale(0.975); }
+}
+
+/* App-style rounded gradient tile with a white envelope. */
+.icon {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  margin-top: 1px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 3px 8px rgba(80, 70, 200, 0.28);
+}
+
+.content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 18px;
+}
+
+.title {
+  min-width: 0;
+  flex: 0 1 auto;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  letter-spacing: 0.1px;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.time {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--time);
+  font-variant-numeric: tabular-nums;
+  transition: opacity 120ms ease;
+}
+
+/* While the pointer is on the card the × takes the time's spot. */
+.card:hover .time,
+.card:focus-within .time { opacity: 0; }
+
+.body {
+  margin-top: 3px;
+  font-size: 12.5px;
+  line-height: 19px;
+  color: var(--fg-dim);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.close {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--close-fg);
+  background: var(--close-bg);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 140ms ease, background 140ms ease;
+}
+
+.card:hover .close,
+.card:focus-within .close { opacity: 1; }
+
+.close:hover { background: var(--close-hover); }
+.close svg { display: block; pointer-events: none; }
+
+/* Dwell-time progress: 1 → 0 over card.durationMs; pauses while hovered. */
+.bar {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  opacity: 0.9;
+  transform-origin: left center;
+  animation: card-progress linear forwards;
+}
+
+.card:hover .bar,
+.card:focus-within .bar { animation-play-state: paused; }
+
+@keyframes card-progress {
+  from { transform: scaleX(1); }
+  to   { transform: scaleX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card { animation-duration: 1ms; }
+  .card.leaving { animation-duration: 1ms; }
+}

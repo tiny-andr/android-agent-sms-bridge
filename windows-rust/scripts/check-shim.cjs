@@ -71,6 +71,7 @@ const EVENTS = [
   ['onUpdateProgress', 'update:progress'],
   ['onSettingsUpdate', 'settings:update'],
   ['onMaximized', 'window:maximized'],
+  ['onToastOpen', 'toast:open'],
 ];
 
 /* --------------------------------------------------------------- harness ── */
@@ -269,8 +270,8 @@ async function checkEvents() {
     eq(env.state.unlistenCalls, before + 1, `${helper} unlisten() calls Tauri unlisten`);
   }
 
-  // app.js binds all seven distinct channels at startup
-  eq(channels.slice().sort(), EVENTS.map((pair) => pair[1]).sort(), 'seven distinct event channels');
+  // app.js binds every distinct channel at startup
+  eq(channels.slice().sort(), EVENTS.map((pair) => pair[1]).sort(), `${EVENTS.length} distinct event channels`);
 }
 
 async function checkRejectionNormalisation() {

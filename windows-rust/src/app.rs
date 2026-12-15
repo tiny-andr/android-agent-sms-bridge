@@ -107,14 +107,20 @@ pub fn run() {
     i18n::set_lang(lang);
 
     let state = AppState::new(data_dir, store);
+    let toast_demo = std::env::args().any(|arg| arg == "--toast-demo");
 
-    let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+    let mut builder = tauri::Builder::default();
+    // The demo flag runs the real toast path against a throwaway data dir;
+    // don't let single-instance hand it to an already running normal app.
+    if !toast_demo {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             show_window(app);
-        }))
+        }));
+    }
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
         .manage(state)
+        .manage(crate::toast::ToastState::default())
         .invoke_handler(tauri::generate_handler![
             crate::commands::state_get,
             crate::commands::update_check,
@@ -138,6 +144,9 @@ pub fn run() {
             crate::commands::app_open_data_dir,
             crate::commands::app_open_external,
             crate::commands::app_reveal_config,
+            crate::toast::toast_ready,
+            crate::toast::toast_dismiss,
+            crate::toast::toast_open,
         ])
         .setup(|app| {
             boot(app.handle());
@@ -171,9 +180,21 @@ pub fn resolve_data_dir(app_data: &Path) -> PathBuf {
 
 fn boot(app: &AppHandle) {
     let start_hidden = std::env::args().any(|arg| arg == "--hidden");
+    let toast_demo = std::env::args().any(|arg| arg == "--toast-demo");
     create_main_window(app, start_hidden);
     crate::tray::refresh(app);
     start_scheduler(app);
+
+    if toast_demo {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                crate::toast::demo(&handle);
+            })
+            .await;
+        });
+    }
 
     // Health probe of the first phone shortly after launch (main.js: 2.5 s).
     let first = {
@@ -586,7 +607,7 @@ fn run_sync_task(
         // like the JS `inflight` promise map.
         let guard = cell.lock().unwrap();
         return match guard.as_ref() {
-            Some(Ok(outcome)) => Ok(*outcome),
+            Some(Ok(outcome)) => Ok(outcome.clone()),
             Some(Err(err)) => Err(err.clone()),
             None => Err("sync already in progress".to_string()),
         };
@@ -620,7 +641,13 @@ fn run_sync_task(
     };
 
     if let Some(cell) = state.inflight.lock().unwrap().remove(phone_id) {
-        *cell.lock().unwrap() = Some(outcome.clone());
+        // A reused caller only needs the counters/summary; the fresh-inbox
+        // list belongs to this owner alone so one SMS can't toast twice.
+        let mut shared = outcome.clone();
+        if let Ok(ref mut shared_outcome) = shared {
+            shared_outcome.new_inbox.clear();
+        }
+        *cell.lock().unwrap() = Some(shared);
         // The cell may still be shared with a waiter that locked it before the
         // removal; keep the value alive for them by leaving the Arc intact.
         let _ = &cell;
@@ -658,7 +685,7 @@ pub fn sync_one(
     match outcome {
         Ok(result) => {
             refresh_health(app, phone_id);
-            after_sync(app, &[(phone_id.to_string(), result.added)]);
+            after_sync(app, &[(phone_id.to_string(), result.clone())]);
             Ok(Some(result))
         }
         Err(message) => {
@@ -731,7 +758,7 @@ pub fn sync_all(app: &AppHandle, manual: bool, full: bool) -> Result<Option<Valu
     emit_event(app, "sync:started", json!({ "count": phones.len() }));
     crate::tray::refresh(app);
 
-    let mut results: Vec<(String, u64)> = Vec::new();
+    let mut results: Vec<(String, SyncOutcome)> = Vec::new();
     for phone in &phones {
         let id = phone
             .get("id")
@@ -753,7 +780,7 @@ pub fn sync_all(app: &AppHandle, manual: bool, full: bool) -> Result<Option<Valu
             },
         ) {
             Ok(outcome) => {
-                results.push((id.clone(), outcome.added));
+                results.push((id.clone(), outcome));
                 refresh_health(app, &id);
             }
             Err(message) => {
@@ -797,9 +824,9 @@ pub fn sync_all(app: &AppHandle, manual: bool, full: bool) -> Result<Option<Valu
     Ok(summary)
 }
 
-fn after_sync(app: &AppHandle, results: &[(String, u64)]) {
+fn after_sync(app: &AppHandle, results: &[(String, SyncOutcome)]) {
     let state = app.state::<AppState>();
-    let added: u64 = results.iter().map(|(_, n)| *n).sum();
+    let added: u64 = results.iter().map(|(_, outcome)| outcome.added).sum();
     let summary = {
         let mut sync = state.sync.lock().unwrap();
         sync.last_at = now_ms();
@@ -817,7 +844,7 @@ fn after_sync(app: &AppHandle, results: &[(String, u64)]) {
         let mut store = state.store.lock().unwrap();
         store.prune();
     }
-    crate::notifications::notify_new_messages(app, added, results);
+    crate::notifications::notify_new_messages(app, results);
     crate::tray::refresh(app);
     emit_event(
         app,
@@ -928,16 +955,31 @@ pub fn bump_scheduler() {
     SCHEDULER_GEN.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Replaces `setInterval(...)` from main.js: a 1 s tick that fires a background
+/// How often the background scheduler should pull, derived from the stored
+/// `syncIntervalMin`. Fractional minutes are intentional: the settings UI offers
+/// 5 s / 10 s / 30 s presets as 5/60, 10/60 and 30/60 minutes, so the old
+/// `.max(1.0)` clamp must not be applied here. `None` means auto-sync is off.
+pub fn sync_interval(minutes: f64) -> Option<Duration> {
+    if !minutes.is_finite() || minutes <= 0.0 {
+        return None;
+    }
+    Some(Duration::from_millis(
+        (minutes * 60_000.0).round().max(1.0) as u64,
+    ))
+}
+
+/// Replaces `setInterval(...)` from main.js: a short tick that fires a background
 /// sync once the configured interval has elapsed. Changing the interval resets
 /// the countdown (generation bump), like clearing and recreating the timer.
+/// The 250 ms tick keeps the 5 s preset close to its nominal period, and the
+/// loop sleeps instead of busy-waiting.
 pub fn start_scheduler(app: &AppHandle) {
     let handle = app.clone();
     std::thread::spawn(move || {
         let mut generation = SCHEDULER_GEN.load(Ordering::SeqCst);
         let mut last_fire = Instant::now();
         loop {
-            std::thread::sleep(Duration::from_millis(1000));
+            std::thread::sleep(Duration::from_millis(250));
             let current = SCHEDULER_GEN.load(Ordering::SeqCst);
             if current != generation {
                 generation = current;
@@ -946,10 +988,9 @@ pub fn start_scheduler(app: &AppHandle) {
             }
             let state = handle.state::<AppState>();
             let minutes = state.store.lock().unwrap().setting_num("syncIntervalMin", 0.0);
-            if minutes <= 0.0 {
+            let Some(interval) = sync_interval(minutes) else {
                 continue;
-            }
-            let interval = Duration::from_millis((minutes.max(1.0) * 60_000.0) as u64);
+            };
             if last_fire.elapsed() < interval {
                 continue;
             }
@@ -1312,5 +1353,22 @@ mod tests {
         assert_eq!(clamp(0.5), 0.85);
         assert_eq!(clamp(2.0), 1.5);
         assert_eq!(clamp(1.1), 1.1);
+    }
+
+    #[test]
+    fn scheduled_sync_accepts_seconds_presets() {
+        // The UI stores sub-minute presets as fractional minutes (5/60 etc.).
+        assert_eq!(sync_interval(5.0 / 60.0), Some(Duration::from_secs(5)));
+        assert_eq!(sync_interval(10.0 / 60.0), Some(Duration::from_secs(10)));
+        assert_eq!(sync_interval(30.0 / 60.0), Some(Duration::from_secs(30)));
+        // Existing minute presets keep working.
+        assert_eq!(sync_interval(1.0), Some(Duration::from_secs(60)));
+        assert_eq!(sync_interval(15.0), Some(Duration::from_secs(15 * 60)));
+        assert_eq!(sync_interval(60.0), Some(Duration::from_secs(3600)));
+        // 0 / negative / invalid values mean "off" instead of spinning.
+        assert_eq!(sync_interval(0.0), None);
+        assert_eq!(sync_interval(-5.0), None);
+        assert_eq!(sync_interval(f64::NAN), None);
+        assert_eq!(sync_interval(f64::INFINITY), None);
     }
 }

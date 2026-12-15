@@ -18,13 +18,18 @@ use crate::i18n::t;
 pub const PAGE_SIZE: i64 = 200;
 pub const MAX_PAGES: usize = 20;
 
-#[derive(Debug, Clone, Copy)]
+/// Result of one successful sync. `new_inbox` holds the *fresh* inbox rows
+/// that deserve a desktop toast; the first sync of a phone (and any phone that
+/// never synced before) only establishes the notification watermark, so its
+/// `new_inbox` is empty.
+#[derive(Debug, Clone)]
 pub struct SyncOutcome {
     pub added: u64,
     pub updated: u64,
     pub total: u64,
     pub fetched: u64,
     pub last_sms_id: i64,
+    pub new_inbox: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -90,6 +95,54 @@ fn row_id(row: &Value) -> i64 {
     row.get("id")
         .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|u| u as i64)))
         .unwrap_or(0)
+}
+
+/// Notification watermark stored on a phone record (`notifySmsId`).
+///
+///  - `Some(mark)` — the phone has a watermark; only inbox rows with `id > mark`
+///    are "new".
+///  - `None` — this phone has never synced (fresh pairing / import): the next
+///    sync is a baseline and must not notify about the backfilled history.
+///
+/// Phones upgraded from builds without `notifySmsId` already have a sync
+/// history (`lastSyncAt > 0`), so their existing `lastSmsId` acts as the
+/// watermark and only genuinely newer messages notify.
+pub fn notify_baseline(phone: &Value, since_id: i64) -> Option<i64> {
+    let mark = phone.get("notifySmsId").and_then(|v| v.as_i64());
+    if mark.is_some() {
+        return mark;
+    }
+    let synced_before = phone
+        .get("lastSyncAt")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        > 0;
+    if synced_before {
+        Some(since_id)
+    } else {
+        None
+    }
+}
+
+/// Inbox rows newer than the watermark. `baseline == None` means this sync is
+/// the baseline, so nothing is considered new.
+pub fn pick_new_inbox(normalized: &[Value], baseline: Option<i64>) -> Vec<Value> {
+    let Some(mark) = baseline else {
+        return Vec::new();
+    };
+    let mut fresh: Vec<Value> = normalized
+        .iter()
+        .filter(|row| row.get("type").and_then(|v| v.as_str()) == Some("inbox"))
+        .filter(|row| row_id(row) > mark)
+        .cloned()
+        .collect();
+    fresh.sort_by_key(row_id);
+    fresh
+}
+
+/// Watermark after a successful sync: never moves backwards.
+pub fn next_notify_mark(baseline: Option<i64>, max_id: i64) -> i64 {
+    baseline.map(|mark| mark.max(max_id)).unwrap_or(max_id)
 }
 
 fn fetch_pages(
@@ -216,8 +269,17 @@ pub fn sync_phone(
         .max()
         .unwrap_or(since_id);
 
+    // Desktop toast bookkeeping. `baseline == None` is the first successful
+    // sync of this phone: remember the highest id, notify about nothing.
+    // The watermark lives in the phone record, so even syncs that never reach
+    // `after_sync` (pairing backfill, manual import) still establish it.
+    let baseline = notify_baseline(&phone, since_id);
+    let new_inbox = pick_new_inbox(&normalized, baseline);
+    let notify_mark = next_notify_mark(baseline, max_id);
+
     let mut patch = Map::new();
     patch.insert("lastSmsId".into(), json!(max_id));
+    patch.insert("notifySmsId".into(), json!(notify_mark));
     patch.insert("lastSyncAt".into(), json!(now_ms()));
     patch.insert("lastError".into(), json!(""));
     patch.insert("lastMode".into(), json!(mode));
@@ -237,6 +299,7 @@ pub fn sync_phone(
         total: result.total,
         fetched: normalized.len() as u64,
         last_sms_id: max_id,
+        new_inbox,
     })
 }
 
@@ -278,5 +341,90 @@ mod tests {
         assert_eq!(sparse["subId"], json!(0), "missing sub_id → 0");
         assert_eq!(sparse["type"], json!("inbox"));
         assert_eq!(sparse["read"], json!(false));
+    }
+
+    fn inbox(id: i64, address: &str) -> Value {
+        json!({ "id": id, "address": address, "body": format!("msg {id}"), "date": 1700000000000i64 + id, "type": "inbox", "slot": 0, "subId": 0, "carrier": "", "simNumber": "", "read": false })
+    }
+
+    #[test]
+    fn fresh_phone_first_sync_is_baseline_only() {
+        // No watermark, never synced: even a "full" history fetch is silent.
+        let phone = json!({ "id": "p1", "lastSmsId": 0, "lastSyncAt": 0 });
+        let baseline = notify_baseline(&phone, 0);
+        assert_eq!(baseline, None);
+        let rows = vec![inbox(105, "10086"), inbox(104, "10010")];
+        assert!(pick_new_inbox(&rows, baseline).is_empty());
+        assert_eq!(next_notify_mark(baseline, 105), 105);
+    }
+
+    #[test]
+    fn empty_first_sync_still_establishes_watermark() {
+        // First sync returns no rows at all: mark becomes 0 and must count as
+        // "known", so the very first real SMS (id 1) notifies next time.
+        let phone = json!({ "id": "p1", "lastSmsId": 0, "lastSyncAt": 0 });
+        let baseline = notify_baseline(&phone, 0);
+        assert_eq!(baseline, None);
+        let mark = next_notify_mark(baseline, 0);
+        let phone_after = json!({ "notifySmsId": mark, "lastSyncAt": 1700000001000i64, "lastSmsId": mark });
+        let next = notify_baseline(&phone_after, 0);
+        assert_eq!(next, Some(0));
+        let fresh = pick_new_inbox(&[inbox(1, "10086")], next);
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(row_id(&fresh[0]), 1);
+    }
+
+    #[test]
+    fn later_sync_only_notifies_about_new_inbox_rows() {
+        let phone = json!({ "id": "p1", "notifySmsId": 100, "lastSmsId": 100, "lastSyncAt": 1700000000000i64 });
+        let baseline = notify_baseline(&phone, 100);
+        assert_eq!(baseline, Some(100));
+        let rows = vec![
+            inbox(103, "10086"),
+            json!({ "id": 102, "address": "10086", "body": "sent", "type": "sent" }),
+            inbox(101, "10010"),
+            inbox(100, "10086"), // already known before the watermark
+            inbox(99, "10086"),
+        ];
+        let fresh = pick_new_inbox(&rows, baseline);
+        let ids: Vec<i64> = fresh.iter().map(row_id).collect();
+        assert_eq!(ids, vec![101, 103], "sorted ascending, inbox only, id > mark");
+        assert_eq!(next_notify_mark(baseline, 103), 103);
+    }
+
+    #[test]
+    fn full_resync_does_not_repeat_notifications() {
+        // Manual deep sync re-reads 30 days: old rows are <= mark, silent.
+        let phone = json!({ "id": "p1", "notifySmsId": 500, "lastSmsId": 500, "lastSyncAt": 1700000000000i64 });
+        let baseline = notify_baseline(&phone, 500);
+        let rows: Vec<Value> = (400..=500).map(|i| inbox(i, "10086")).collect();
+        assert!(pick_new_inbox(&rows, baseline).is_empty());
+        // A deep sync that finds something newer does notify, once; the mark
+        // then moves up so an immediate resync stays quiet.
+        let rows = vec![inbox(500, "10086"), inbox(501, "10086")];
+        let fresh = pick_new_inbox(&rows, baseline);
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(row_id(&fresh[0]), 501);
+        let mark = next_notify_mark(baseline, 501);
+        assert_eq!(mark, 501);
+        let again = pick_new_inbox(&rows, Some(mark));
+        assert!(again.is_empty());
+        // Watermark never moves backwards even if the phone returns only old rows.
+        assert_eq!(next_notify_mark(Some(501), 480), 501);
+    }
+
+    #[test]
+    fn upgraded_phone_uses_existing_last_sms_id_as_watermark() {
+        // Phone synced by an older build: no notifySmsId, but lastSyncAt > 0.
+        let phone = json!({ "id": "p1", "lastSmsId": 100, "lastSyncAt": 1700000000000i64 });
+        let baseline = notify_baseline(&phone, 100);
+        assert_eq!(baseline, Some(100));
+        assert!(pick_new_inbox(&[inbox(100, "10086")], baseline).is_empty());
+        let fresh = pick_new_inbox(&[inbox(101, "10086")], baseline);
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(next_notify_mark(baseline, 101), 101);
+        // Explicit stored watermark wins over lastSmsId.
+        let phone = json!({ "id": "p1", "notifySmsId": 100, "lastSmsId": 200, "lastSyncAt": 1700000000000i64 });
+        assert_eq!(notify_baseline(&phone, 200), Some(100));
     }
 }

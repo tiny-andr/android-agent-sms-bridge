@@ -449,7 +449,28 @@ function renderStatus() {
     <div class="ss-row"><span>本地短信</span><b>${state.messages.length.toLocaleString(localeTag())}</b></div>
     <div class="ss-row"><span>未读</span><b>${unread}</b></div>
     <div class="ss-row"><span>上次同步</span><b>${esc(fmtAgo(latest) || '—')}</b></div>
-    <div class="ss-row"><span>自动同步</span><b>${interval ? t('每 {n} 分钟', { n: interval }) : t('已关闭')}</b></div>`;
+    <div class="ss-row"><span>自动同步</span><b>${interval ? syncIntervalText(interval) : t('已关闭')}</b></div>`;
+}
+
+/**
+ * Human label for the stored sync interval. `syncIntervalMin` may be a
+ * fractional minute: the 5 s / 10 s / 30 s presets are stored as 5/60, 10/60
+ * and 30/60 so older configs and the Rust scheduler read the same field.
+ */
+function syncIntervalText(min, auto = false) {
+  const n = Number(min) || 0;
+  if (n <= 0) return '';
+  if (n < 1) {
+    return t(auto ? '每 {n} 秒自动同步' : '每 {n} 秒', { n: Math.round(n * 60) });
+  }
+  return t(auto ? '每 {n} 分钟自动同步' : '每 {n} 分钟', { n });
+}
+
+function syncIntervalToast(min) {
+  const n = Number(min) || 0;
+  if (n <= 0) return t('已关闭定时同步');
+  if (n < 1) return t('定时同步：每 {n} 秒', { n: Math.round(n * 60) });
+  return t('定时同步：每 {n} 分钟', { n });
 }
 
 function renderList() {
@@ -595,7 +616,7 @@ function renderMeta() {
   const scopeLabel = scoped ? scoped.name : phones.length > 1 ? t('全部设备') : phones[0] && phones[0].name;
   const parts = scopeLabel ? [scopeLabel] : [];
   parts.push(fmtRelative(latest));
-  parts.push(interval ? t('每 {n} 分钟自动同步', { n: interval }) : t('自动同步已关闭'));
+  parts.push(interval ? syncIntervalText(interval, true) : t('自动同步已关闭'));
   $('#listMetaText').textContent = state.syncing ? t('正在同步…') : localizeText(parts.join(' · '));
 
   const btn = $('#btnSync');
@@ -1085,13 +1106,16 @@ function openSettings() {
       <button class="switch ${s.syncOnStart ? 'on' : ''}" role="switch" aria-checked="${Boolean(s.syncOnStart)}" aria-label="启动时自动同步" data-toggle="syncOnStart"></button>
     </div>
     <div class="setting-row">
-      <div class="setting-copy"><b>新短信桌面通知</b><span>程序在后台时弹出系统通知</span></div>
+            <div class="setting-copy"><b>新短信桌面通知</b><span>新短信到达时在桌面右下角弹出提醒卡片</span></div>
       <button class="switch ${s.notifyNew ? 'on' : ''}" role="switch" aria-checked="${Boolean(s.notifyNew)}" aria-label="新短信桌面通知" data-toggle="notifyNew"></button>
     </div>
     <div class="setting-row">
       <div class="setting-copy"><b>定时同步</b><span>后台按间隔自动拉取新短信</span></div>
       <select class="select" id="setInterval">
         ${opt(0, s.syncIntervalMin, '关闭')}
+        ${opt(5 / 60, s.syncIntervalMin, '每 5 秒')}
+        ${opt(10 / 60, s.syncIntervalMin, '每 10 秒')}
+        ${opt(30 / 60, s.syncIntervalMin, '每 30 秒')}
         ${opt(1, s.syncIntervalMin, '每分钟')}
         ${opt(5, s.syncIntervalMin, '每 5 分钟')}
         ${opt(15, s.syncIntervalMin, '每 15 分钟')}
@@ -1176,9 +1200,11 @@ function openSettings() {
       });
 
       card.querySelector('#setInterval').addEventListener('change', async (e) => {
-        state.settings = await window.sms.setSettings({ syncIntervalMin: Number(e.target.value) });
+        const value = Number(e.target.value);
+        state.settings = await window.sms.setSettings({ syncIntervalMin: value });
         renderMeta();
-        toast(Number(e.target.value) ? t('定时同步：每 {n} 分钟', { n: e.target.value }) : t('已关闭定时同步'), 'ok');
+        renderStatus();
+        toast(syncIntervalToast(value), 'ok');
       });
       card.querySelector('#setPullDays').addEventListener('change', async (e) => {
         state.settings = await window.sms.setSettings({ pullDays: Number(e.target.value) });
@@ -1586,6 +1612,20 @@ function bindIpc() {
       : `${Math.round(p.done / 1048576)} MB`;
   });
   window.sms.onMaximized(() => {});
+  // A toast card was clicked: the backend has already brought the main window
+  // forward, so jump to the conversation that SMS belongs to.
+  window.sms.onToastOpen(async (target) => {
+    if (!target) return;
+    const key = target.address || '未知号码';
+    state.view.mode = 'all';
+    state.view.phoneId = target.phoneId || null;
+    state.view.sim = null;
+    state.view.query = '';
+    const search = $('#searchInput');
+    if (search) search.value = '';
+    try { await reload(); } catch (_) {}
+    openConversation(key);
+  });
 }
 
 async function init() {

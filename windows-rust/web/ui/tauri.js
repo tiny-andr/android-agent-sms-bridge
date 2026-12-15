@@ -213,6 +213,7 @@
     onUpdateProgress: function (cb) { return subscribe('update:progress', cb); },
     onSettingsUpdate: function (cb) { return subscribe('settings:update', cb); },
     onMaximized: function (cb) { return subscribe('window:maximized', cb); },
+    onToastOpen: function (cb) { return subscribe('toast:open', cb); },
   };
 
   bindTitlebar();
