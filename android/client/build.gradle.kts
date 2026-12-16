@@ -31,8 +31,8 @@ android {
         targetSdk = 36
         // The client follows the repository release version, so one release
         // tag carries all three artifacts (power-of-ten versionCode).
-        versionCode = 222
-        versionName = "2.2.2"
+        versionCode = 223
+        versionName = "2.2.3"
     }
 
     signingConfigs {
