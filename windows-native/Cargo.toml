@@ -1,0 +1,55 @@
+[package]
+name = "windows-native"
+version = "2.2.3"
+edition = "2021"
+publish = false
+description = "Native Windows client for the Android SMS bridge (短信桥)"
+license = "MIT"
+
+[dependencies]
+eframe = { version = "=0.38.1", default-features = false, features = ["glow", "system_fonts", "clipboard"] }
+tray-icon = { version = "0.28.0", default-features = false }
+rfd = "0.15"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+# Same HTTP + TLS stack as windows-rust: the phone presents a self-signed
+# certificate and the client pins it, so no CA store is involved.
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pki-types = "1"
+url = "2"
+
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+rand = "0.8"
+base64 = "0.22"
+aes-gcm = "0.10"
+chrono = "0.4"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security_Cryptography",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Com",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+winreg = "0.52"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

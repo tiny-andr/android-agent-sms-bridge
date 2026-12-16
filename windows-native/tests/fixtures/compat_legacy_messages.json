@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "messages": {
+    "p-1": [
+      {
+        "id": 101,
+        "address": "10086",
+        "body": "合成短信 A：验证旧存储字段逐项一致。",
+        "date": 1797000000000,
+        "type": "inbox",
+        "slot": 0,
+        "subId": 1,
+        "carrier": "运营商甲",
+        "simNumber": "13800000000",
+        "read": false,
+        "seen": false
+      },
+      {
+        "id": 102,
+        "address": "10010",
+        "body": "合成短信 B",
+        "date": 1797000600000,
+        "type": "sent",
+        "slot": 1,
+        "subId": 2,
+        "carrier": "运营商乙",
+        "simNumber": "13900000000",
+        "read": true,
+        "seen": true
+      }
+    ],
+    "p-2": [
+      {
+        "id": 201,
+        "address": "95588",
+        "body": "另一个设备的合成短信",
+        "date": 1797001200000,
+        "type": "inbox",
+        "slot": -1,
+        "subId": 0,
+        "carrier": "",
+        "simNumber": "",
+        "read": false,
+        "seen": false
+      }
+    ]
+  }
+}
