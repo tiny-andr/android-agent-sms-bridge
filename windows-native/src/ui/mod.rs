@@ -20,7 +20,7 @@ use crate::core::store::Store;
 use crate::core::toast::{self, ToastStack};
 use crate::events::{AppEvent, EventSink};
 use crate::platform::Platform;
-use crate::query::{ConversationSummary, SimOption, ViewCounts, ViewFilter, ViewMode};
+use crate::query::{ConversationSummary, DateRange, SimOption, ViewCounts, ViewFilter, ViewMode};
 
 mod design;
 mod pages;
@@ -34,7 +34,19 @@ const INITIAL_HEIGHT: f32 = 640.0;
 const MIN_WIDTH: f32 = 900.0;
 const MIN_HEIGHT: f32 = 600.0;
 const CONVERSATION_ROW_HEIGHT: f32 = 78.0;
-const MESSAGE_ROW_HEIGHT: f32 = 88.0;
+const MESSAGE_DATE_TOP: f32 = 4.0;
+const MESSAGE_DATE_HEIGHT: f32 = 20.0;
+const MESSAGE_BUBBLE_TOP: f32 = 32.0;
+/// Top band of a row that carries no day pill. Same-day messages only need
+/// the bubble, so the gap between two of them is this plus
+/// [`MESSAGE_BOTTOM_PAD`] instead of the full day band.
+const MESSAGE_BUBBLE_TOP_PLAIN: f32 = 6.0;
+const MESSAGE_BOTTOM_PAD: f32 = 4.0;
+/// Height assumed for rows that have not been measured yet. It matches a
+/// single-line bubble, which is what most SMS rows need.
+const MESSAGE_ROW_ESTIMATE: f32 = 56.0;
+/// Rows pre-measured per frame while the height cache is still filling up.
+const MESSAGE_MEASURE_CHUNK: usize = 1024;
 const UI_SCALE_MIN: f64 = 0.85;
 const UI_SCALE_MAX: f64 = 1.5;
 
@@ -82,12 +94,22 @@ impl ThemeChoice {
     /// selection, caret, default scrollbars). Our painted shell reads the
     /// same `Palette` directly so there is a single source of colour truth.
     pub fn visuals(self) -> egui::Visuals {
-        let p = self.palette();
         let mut visuals = if self == ThemeChoice::Dark {
             egui::Visuals::dark()
         } else {
             egui::Visuals::light()
         };
+        Self::apply_palette(&mut visuals, &self.palette());
+        visuals
+    }
+
+    pub(crate) fn visuals_for_palette(p: &Palette) -> egui::Visuals {
+        let mut visuals = egui::Visuals::light();
+        Self::apply_palette(&mut visuals, p);
+        visuals
+    }
+
+    fn apply_palette(visuals: &mut egui::Visuals, p: &Palette) {
         visuals.panel_fill = p.bg;
         visuals.window_fill = p.surface;
         visuals.extreme_bg_color = p.input_bg;
@@ -95,7 +117,8 @@ impl ThemeChoice {
         visuals.override_text_color = Some(p.text);
         visuals.hyperlink_color = p.accent;
         visuals.window_stroke = egui::Stroke::new(1.0, p.border);
-        visuals.selection.bg_fill = p.accent.gamma_multiply(0.32);
+        visuals.popup_shadow = egui::Shadow::NONE;
+        visuals.selection.bg_fill = p.accent_soft;
         visuals.selection.stroke = egui::Stroke::new(1.0, p.accent);
         visuals.widgets.inactive.bg_fill = p.surface_alt;
         visuals.widgets.inactive.weak_bg_fill = p.surface_alt;
@@ -103,15 +126,17 @@ impl ThemeChoice {
         visuals.widgets.hovered.bg_fill = p.surface_hover;
         visuals.widgets.hovered.weak_bg_fill = p.surface_hover;
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, p.text);
-        visuals.widgets.active.bg_fill = p.accent.gamma_multiply(0.28);
-        visuals.widgets.active.weak_bg_fill = p.accent.gamma_multiply(0.28);
+        visuals.widgets.active.bg_fill = p.accent_soft;
+        visuals.widgets.active.weak_bg_fill = p.accent_soft;
         visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, p.text);
         visuals.widgets.open.bg_fill = p.surface_hover;
         visuals.widgets.open.weak_bg_fill = p.surface_hover;
         visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, p.border);
         visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, p.border);
         visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, p.border_strong);
-        visuals
+        visuals.widgets.noninteractive.bg_fill = p.surface;
+        visuals.widgets.noninteractive.weak_bg_fill = p.surface;
+        visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, p.text);
     }
 }
 
@@ -121,6 +146,26 @@ pub fn clamp_ui_scale(value: f64) -> f64 {
     } else {
         1.1
     }
+}
+
+/// Apply the user's relative zoom on top of the monitor's native DPI scale.
+///
+/// `set_pixels_per_point` overwrites egui's zoom factor, which drops the
+/// Windows scale factor (150% displays became 1.0 physical px per point).
+/// `set_zoom_factor` is multiplicative, so 100% means native HiDPI size and
+/// the scale buttons stay relative to it.
+fn apply_ui_zoom(ctx: &egui::Context, ui_scale: f64) {
+    ctx.set_zoom_factor(ui_scale as f32);
+}
+
+/// egui-winit turns `MinInnerSize` into physical pixels with the
+/// pixels-per-point it sees when the command is processed, and winit keeps
+/// that physical minimum when the window moves to a monitor with another
+/// scale factor. Re-sending the logical minimum after a scale change keeps
+/// the 900x600 logical floor on every monitor.
+fn min_size_command_for(ppp: f32, last: Option<f32>) -> Option<egui::ViewportCommand> {
+    let changed = last.map_or(true, |previous| (previous - ppp).abs() > 1e-3);
+    changed.then(|| egui::ViewportCommand::MinInnerSize(egui::Vec2::new(MIN_WIDTH, MIN_HEIGHT)))
 }
 
 fn tr(key: &str) -> String {
@@ -135,11 +180,36 @@ fn tl(zh: &str, en: &str, ja: &str) -> String {
     }
 }
 
-fn conversation_counts(conversations: usize, messages: usize) -> String {
+fn date_range_label(range: DateRange) -> String {
+    i18n::t(range.label(), &[])
+}
+
+/// Milliseconds until the next local midnight, so the open app rolls a
+/// "today" window over even when no sync or input wakes it.
+fn millis_until_next_local_midnight(now: chrono::DateTime<chrono::Local>) -> u64 {
+    use chrono::TimeZone;
+    let tomorrow = now.date_naive() + chrono::Duration::days(1);
+    let naive = tomorrow
+        .and_hms_opt(0, 0, 0)
+        .expect("midnight always exists on a valid date");
+    let next = chrono::Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|value| value.timestamp_millis())
+        .unwrap_or_else(|| naive.and_utc().timestamp_millis());
+    (next - now.timestamp_millis()).max(1_000) as u64
+}
+
+fn conversation_counts(range: DateRange, conversations: usize, messages: usize) -> String {
+    let range = date_range_label(range);
     match i18n::get_lang() {
-        "en" => format!("{conversations} conversations · {messages} messages"),
-        "ja" => format!("{conversations} 件の会話 · {messages} 件のメッセージ"),
-        _ => format!("{conversations} 个会话 · {messages} 条消息"),
+        "en" => format!(
+            "{range} · {conversations} {} · {messages} {}",
+            if conversations == 1 { "conversation" } else { "conversations" },
+            if messages == 1 { "message" } else { "messages" },
+        ),
+        "ja" => format!("{range} · {conversations} 件の会話 · {messages} 件のメッセージ"),
+        _ => format!("{range} · {conversations} 个会话 · {messages} 条消息"),
     }
 }
 
@@ -284,7 +354,6 @@ enum Page {
     Main,
     Settings,
     Devices,
-    About,
     AddPhone,
 }
 
@@ -307,9 +376,45 @@ struct AddPhoneState {
     hint: Option<(bool, String)>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
+struct Notice {
+    ok: bool,
+    text: String,
+    born: Instant,
+}
+
+impl Notice {
+    /// Successful confirmations are transient. Errors stay until dismissed so
+    /// a failed sync or a broken update check is not silently lost.
+    const SUCCESS_VISIBLE_FOR: Duration = Duration::from_secs(4);
+
+    fn new(ok: bool, text: impl Into<String>, now: Instant) -> Self {
+        Self {
+            ok,
+            text: text.into(),
+            born: now,
+        }
+    }
+
+    fn is_expired_at(&self, now: Instant) -> bool {
+        self.ok && now.saturating_duration_since(self.born) >= Self::SUCCESS_VISIBLE_FOR
+    }
+
+    fn remaining_at(&self, now: Instant) -> Option<Duration> {
+        if !self.ok {
+            return None;
+        }
+        let elapsed = now.saturating_duration_since(self.born);
+        Self::SUCCESS_VISIBLE_FOR
+            .checked_sub(elapsed)
+            .filter(|remaining| !remaining.is_zero())
+    }
+}
+
+#[derive(Debug, PartialEq)]
 enum UiAction {
     SetMode(ViewMode),
+    SetDateRange(DateRange),
     SetPhone(Option<String>),
     SetSim(Option<String>),
     SetQuery(String),
@@ -320,7 +425,6 @@ enum UiAction {
     Reload,
     OpenSettings,
     OpenDevices,
-    OpenAbout,
     OpenAddPhone,
     BackToMain,
     SetLanguage(String),
@@ -347,6 +451,207 @@ enum UiAction {
     CancelDelete,
     HealthCheck(String),
     DismissNotice,
+    CopyText { text: String, selected: bool },
+    CopyAddress(String),
+}
+
+/// Cached row heights for the virtualized message list.
+///
+/// Message rows are not a fixed stride: a bubble is one or two text lines
+/// tall and the first row of a day carries a date pill. The scroll extent
+/// therefore comes from measured heights, kept per conversation in a flat
+/// array in display order: index 0 is the newest message at the top of the
+/// thread, and increasing indexes walk toward older messages. 20,000 rows
+/// cost 80 KiB plus a packed bitmap. New messages prepend at index 0, so the
+/// cached measurements shift down with their rows and stay valid.
+#[derive(Default)]
+struct MessageLayout {
+    signature: String,
+    width_key: u32,
+    heights: Vec<f32>,
+    measured: Vec<bool>,
+}
+
+impl MessageLayout {
+    fn new() -> Self {
+        Self {
+            signature: String::new(),
+            width_key: 0,
+            heights: Vec::new(),
+            measured: Vec::new(),
+        }
+    }
+
+    /// Drops the cache when the filter changes. Returns true when it did, so
+    /// the caller can also drop a selection that points at another thread.
+    fn begin(&mut self, signature: String, total: usize) -> bool {
+        let reset = self.signature != signature;
+        if reset {
+            self.signature = signature;
+            self.heights.clear();
+            self.measured.clear();
+        }
+        let previous = self.heights.len();
+        if previous > total {
+            // Deletions can shift every index, so the survivors need a
+            // re-measure too; their old heights stay as estimates.
+            self.measured.fill(false);
+            self.heights.truncate(total);
+            self.measured.truncate(total);
+        } else if previous < total {
+            // New messages are the newest ones, so they arrive at the top and
+            // every cached row moves down. Shift the measurements with them
+            // instead of throwing away 20,000 rows of work.
+            let added = total - previous;
+            self.heights.resize(total, MESSAGE_ROW_ESTIMATE);
+            for index in (0..previous).rev() {
+                self.heights[index + added] = self.heights[index];
+            }
+            self.heights[..added].fill(MESSAGE_ROW_ESTIMATE);
+            self.measured.resize(total, false);
+            for index in (0..previous).rev() {
+                self.measured[index + added] = self.measured[index];
+            }
+            self.measured[..added].fill(false);
+            // The former top row gains a newer neighbour, so its day pill
+            // (and height) may change even though its own content did not.
+            if added < total {
+                self.measured[added] = false;
+            }
+        }
+        reset
+    }
+
+    /// Heights depend on the bubble wrap width, so a resize invalidates them.
+    /// The old values stay as estimates until the fill pass re-measures.
+    fn retarget_width(&mut self, width_key: u32) {
+        if self.width_key != width_key {
+            self.width_key = width_key;
+            self.measured.fill(false);
+        }
+    }
+
+    fn set_height(&mut self, index: usize, height: f32) {
+        if let Some(slot) = self.heights.get_mut(index) {
+            *slot = height;
+        }
+        if let Some(slot) = self.measured.get_mut(index) {
+            *slot = true;
+        }
+    }
+
+    fn total_height(&self) -> f32 {
+        self.heights.iter().sum()
+    }
+
+    /// Rows intersecting a content-space y range, plus the y of the first one.
+    fn visible_range(&self, y_min: f32, y_max: f32) -> (usize, usize, f32) {
+        let mut y = 0.0f32;
+        let mut start = 0usize;
+        let mut end = 0usize;
+        let mut start_y = 0.0f32;
+        let mut found = false;
+        for (index, height) in self.heights.iter().enumerate() {
+            if y >= y_max {
+                break;
+            }
+            let next = y + height;
+            if next > y_min {
+                if !found {
+                    found = true;
+                    start = index;
+                    start_y = y;
+                }
+                end = index + 1;
+            }
+            y = next;
+        }
+        if !found && !self.heights.is_empty() {
+            // The viewport sits outside the content for one frame after a
+            // resize; fall back to the last row instead of drawing nothing.
+            let last = self.heights.len() - 1;
+            return (last, last + 1, self.total_height() - self.heights[last]);
+        }
+        (start, end, start_y)
+    }
+
+    /// Measures up to `budget` rows that still have no measured height,
+    /// newest first, one chunk per frame.
+    fn fill(
+        &mut self,
+        controller: &Controller,
+        filter: &ViewFilter,
+        painter: &egui::Painter,
+        p: &Palette,
+        row_width: f32,
+        budget: usize,
+    ) {
+        let Some(start) = self.measured.iter().position(|done| !*done) else {
+            return;
+        };
+        let end = (start + budget).min(self.heights.len());
+        if end <= start {
+            return;
+        }
+        // One extra newer row tells the first measured row whether it opens a
+        // new day. Display order and page offsets both count from the newest.
+        let offset = start.saturating_sub(1);
+        let limit = end - offset;
+        let mut heights = std::mem::take(&mut self.heights);
+        let mut measured = std::mem::take(&mut self.measured);
+        let mut previous_day = None;
+        controller.visit_message_page(filter, offset, limit, |index, message| {
+            let day = day_key(message.date);
+            if index < start {
+                previous_day = Some(day);
+                return;
+            }
+            if index >= end {
+                return;
+            }
+            let show_day = previous_day != Some(day);
+            let outgoing = message.kind.as_ref() == "sent";
+            let height = pages::measure_message_row(
+                painter,
+                p,
+                row_width,
+                &message.body,
+                outgoing,
+                message.date,
+                show_day,
+            );
+            if let Some(slot) = heights.get_mut(index) {
+                *slot = height;
+            }
+            if let Some(slot) = measured.get_mut(index) {
+                *slot = true;
+            }
+            previous_day = Some(day);
+        });
+        self.heights = heights;
+        self.measured = measured;
+    }
+}
+
+/// Identity of the message query behind the detail list. Changing it drops the
+/// height cache because the rows are different messages.
+fn message_filter_signature(filter: &ViewFilter) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        filter.mode.key(),
+        filter.date_range.key(),
+        filter.phone_id.as_deref().unwrap_or(""),
+        filter.query.trim(),
+        filter.sim.as_deref().unwrap_or(""),
+        filter.address.as_deref().unwrap_or("")
+    )
+}
+
+/// Cache key for the bubble wrap width, in half points.
+fn message_width_key(row_width: f32) -> u32 {
+    (pages::message_bubble_max_width(row_width) * 2.0)
+        .round()
+        .max(0.0) as u32
 }
 
 struct NativeApp {
@@ -361,6 +666,7 @@ struct NativeApp {
     conversation_total: usize,
     detail_total: usize,
     theme: ThemeChoice,
+    titlebar_theme: Option<ThemeChoice>,
     ui_scale: f64,
     scroll_top: bool,
     frame_activity: Arc<AtomicU64>,
@@ -371,7 +677,7 @@ struct NativeApp {
     rename_text: String,
     confirm_delete: Option<String>,
     confirm_clear: bool,
-    notice: Option<(bool, String)>,
+    notice: Option<Notice>,
     ctx: Option<egui::Context>,
     toast_queue: ToastQueue,
     toast_stack: ToastStack,
@@ -381,6 +687,10 @@ struct NativeApp {
     tray_events: Arc<std::sync::Mutex<Vec<String>>>,
     start_hidden_pending: bool,
     appearance_open: bool,
+    date_range_open: bool,
+    last_local_day: chrono::NaiveDate,
+    last_ppp: Option<f32>,
+    message_layout: MessageLayout,
 }
 
 impl NativeApp {
@@ -461,6 +771,7 @@ impl NativeApp {
             conversation_total: 0,
             detail_total: 0,
             theme: ThemeChoice::Dark,
+            titlebar_theme: None,
             ui_scale: 1.1,
             scroll_top: true,
             frame_activity,
@@ -481,12 +792,35 @@ impl NativeApp {
             tray_events,
             start_hidden_pending: false,
             appearance_open: false,
+            date_range_open: false,
+            last_local_day: chrono::Local::now().date_naive(),
+            last_ppp: None,
+            message_layout: MessageLayout::new(),
         };
         app.reload();
         cc.egui_ctx.set_visuals(app.theme.visuals());
-        cc.egui_ctx.set_pixels_per_point(app.ui_scale as f32);
+        apply_ui_zoom(&cc.egui_ctx, app.ui_scale);
         app.sync_tray();
         app
+    }
+
+    /// Keep the native caption bar on the same solid tokens as the egui
+    /// shell. The registry is only touched when the theme actually changes;
+    /// this never creates a paint loop or a persistent allocation.
+    fn sync_titlebar_theme(&mut self) {
+        #[cfg(windows)]
+        if self.titlebar_theme != Some(self.theme) {
+            let p = self.theme.palette();
+            let rgb = |color: Color32| [color.r(), color.g(), color.b()];
+            if crate::platform_win::apply_titlebar_colors(
+                self.theme == ThemeChoice::Dark,
+                rgb(p.titlebar_bg),
+                rgb(p.titlebar_text),
+                rgb(p.border),
+            ) {
+                self.titlebar_theme = Some(self.theme);
+            }
+        }
     }
 
     fn reload(&mut self) {
@@ -499,6 +833,12 @@ impl NativeApp {
                 .get("uiScale")
                 .and_then(Value::as_f64)
                 .unwrap_or(1.1),
+        );
+        self.filter.date_range = DateRange::from_setting(
+            settings
+                .get("dateRange")
+                .and_then(Value::as_str)
+                .unwrap_or("today"),
         );
         self.counts = self.controller.view_counts(&self.filter);
         self.sims = self.controller.sim_options(&self.filter);
@@ -528,7 +868,7 @@ impl NativeApp {
                 ctx.set_visuals(self.theme.visuals());
             }
             if (self.ui_scale - old_scale).abs() > f64::EPSILON {
-                ctx.set_pixels_per_point(self.ui_scale as f32);
+                apply_ui_zoom(ctx, self.ui_scale);
             }
         }
     }
@@ -592,40 +932,47 @@ impl NativeApp {
         self.tray_signature = signature;
     }
 
-    fn drain_tray_events(&mut self) {
-        let events: Vec<String> = {
-            let mut queue = match self.tray_events.lock() {
-                Ok(queue) => queue,
-                Err(_) => return,
-            };
-            queue.drain(..).collect()
+    fn drain_tray_events(&mut self) -> bool {
+        let events: Vec<String> = match self.tray_events.lock() {
+            Ok(mut queue) => queue.drain(..).collect(),
+            Err(_) => return false,
         };
-        if events.is_empty() {
-            return;
-        }
-        for id in events {
-            match id.as_str() {
-                "sync" => self.controller.sync_all_from_tray(),
-                "open" | "tray:click" => self.controller.show_window(),
-                "autostart" => {
+        let tray_actions = actions_from_tray_events(events);
+        let mut quit = false;
+        let mut changed = false;
+        for event in tray_actions {
+            match event {
+                TrayMenuEvent::SyncAll => {
+                    self.controller.sync_all_from_tray();
+                    changed = true;
+                }
+                TrayMenuEvent::SyncPhone(phone_id) => {
+                    self.controller.show_window();
+                    self.controller.sync_device_from_tray(phone_id);
+                    changed = true;
+                }
+                TrayMenuEvent::ShowWindow => {
+                    self.controller.show_window();
+                    changed = true;
+                }
+                TrayMenuEvent::ToggleAutostart => {
                     let current = self.snapshot["settings"]["autoStart"]
                         .as_bool()
                         .unwrap_or(false);
                     self.controller.set_autostart_from_tray(!current);
+                    changed = true;
                 }
-                "quit" => {
+                TrayMenuEvent::Quit => {
                     self.controller.quit();
-                    return;
-                }
-                other => {
-                    if let Some(phone_id) = other.strip_prefix("phone:") {
-                        self.controller.show_window();
-                        self.controller.sync_device_from_tray(phone_id.to_string());
-                    }
+                    quit = true;
+                    break;
                 }
             }
         }
-        self.reload();
+        if changed && !quit {
+            self.reload();
+        }
+        quit
     }
 
     fn tick_toasts(&mut self) {
@@ -646,6 +993,22 @@ impl NativeApp {
         for id in expired {
             self.toast_stack.remove(id);
             self.toast_born.retain(|(existing, _)| *existing != id);
+        }
+    }
+
+    fn set_notice(&mut self, ok: bool, text: impl Into<String>) {
+        self.notice = Some(Notice::new(ok, text, Instant::now()));
+    }
+
+    fn expire_notice(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let Some(notice) = self.notice.as_ref() else {
+            return;
+        };
+        if notice.is_expired_at(now) {
+            self.notice = None;
+        } else if let Some(remaining) = notice.remaining_at(now) {
+            ctx.request_repaint_after(remaining);
         }
     }
 
@@ -849,7 +1212,7 @@ impl NativeApp {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                self.notice = Some((true, i18n::t("已导入「{name}」", &[("name", &label)])));
+                self.set_notice(true, i18n::t("已导入「{name}」", &[("name", &label)]));
                 self.add = AddPhoneState::default();
                 self.page = Page::Main;
                 self.reload();
@@ -859,6 +1222,9 @@ impl NativeApp {
     }
 
     fn apply_action(&mut self, action: UiAction, ctx: &egui::Context) {
+        if !matches!(&action, UiAction::SetDateRange(_)) {
+            self.date_range_open = false;
+        }
         let old_theme = self.theme;
         let old_scale = self.ui_scale;
         match action {
@@ -866,6 +1232,20 @@ impl NativeApp {
                 self.filter.mode = mode;
                 self.filter.address = None;
                 self.scroll_top = true;
+                self.reload();
+            }
+            UiAction::SetDateRange(range) => {
+                self.date_range_open = false;
+                if self.filter.date_range != range {
+                    self.filter.date_range = range;
+                    self.filter.address = None;
+                    self.scroll_top = true;
+                    let mut patch = Map::new();
+                    patch.insert("dateRange".to_string(), json!(range.key()));
+                    if let Err(error) = self.controller.settings_set(patch) {
+                        self.last_error = Some(error);
+                    }
+                }
                 self.reload();
             }
             UiAction::SetPhone(phone_id) => {
@@ -900,6 +1280,7 @@ impl NativeApp {
             }
             UiAction::SetTheme(theme) => {
                 self.theme = theme;
+                self.sync_titlebar_theme();
                 ctx.set_visuals(theme.visuals());
                 let mut patch = Map::new();
                 patch.insert("theme".to_string(), json!(theme.name()));
@@ -911,7 +1292,7 @@ impl NativeApp {
             UiAction::SetScale(scale) => {
                 let scale = clamp_ui_scale(scale);
                 self.ui_scale = scale;
-                ctx.set_pixels_per_point(scale as f32);
+                apply_ui_zoom(ctx, scale);
                 let mut patch = Map::new();
                 patch.insert("uiScale".to_string(), json!(scale));
                 if let Err(error) = self.controller.settings_set(patch) {
@@ -926,7 +1307,6 @@ impl NativeApp {
             }
             UiAction::OpenSettings => self.page = Page::Settings,
             UiAction::OpenDevices => self.page = Page::Devices,
-            UiAction::OpenAbout => self.page = Page::About,
             UiAction::OpenAddPhone => {
                 self.reset_add();
                 self.page = Page::AddPhone;
@@ -963,41 +1343,41 @@ impl NativeApp {
                 self.reload();
             }
             UiAction::SyncAll => match self.controller.sync_all() {
-                Ok(_) => self.notice = Some((true, tl("同步完成", "Sync complete", "同期完了"))),
-                Err(error) => self.notice = Some((false, error)),
+                Ok(_) => self.set_notice(true, tl("同步完成", "Sync complete", "同期完了")),
+                Err(error) => self.set_notice(false, error),
             },
             UiAction::SyncPhone(id) => match self.controller.sync_one(&id) {
-                Ok(_) => self.notice = Some((true, tl("同步完成", "Sync complete", "同期完了"))),
-                Err(error) => self.notice = Some((false, error)),
+                Ok(_) => self.set_notice(true, tl("同步完成", "Sync complete", "同期完了")),
+                Err(error) => self.set_notice(false, error),
             },
             UiAction::ExportCsv => match self.controller.messages_export(None) {
                 Ok(value) => {
                     if value.get("saved").and_then(Value::as_bool).unwrap_or(false) {
                         let count = value.get("count").and_then(Value::as_u64).unwrap_or(0);
                         let n = count.to_string();
-                        self.notice = Some((
+                        self.set_notice(
                             true,
                             i18n::t("已导出 {n} 条到 CSV", &[("n", &n)]),
-                        ));
+                        );
                     }
                 }
-                Err(error) => self.notice = Some((false, error)),
+                Err(error) => self.set_notice(false, error),
             },
             UiAction::ClearMessages => self.confirm_clear = true,
             UiAction::ConfirmClear => {
                 self.confirm_clear = false;
                 match self.controller.messages_clear(None) {
                     Ok(_) => {
-                        self.notice = Some((
+                        self.set_notice(
                             true,
                             tl(
                                 "已清空本地缓存",
                                 "Local cache cleared",
                                 "ローカルキャッシュを消去しました",
                             ),
-                        ))
+                        )
                     }
-                    Err(error) => self.notice = Some((false, error)),
+                    Err(error) => self.set_notice(false, error),
                 }
                 self.reload();
             }
@@ -1008,7 +1388,7 @@ impl NativeApp {
                 if let Some(error) = update.get("error").and_then(Value::as_str) {
                     if !error.is_empty() {
                         let text = i18n::t("检查更新失败：{msg}", &[("msg", error)]);
-                        self.notice = Some((false, text));
+                        self.set_notice(false, text);
                     }
                 } else if update
                     .get("available")
@@ -1016,22 +1396,22 @@ impl NativeApp {
                     .unwrap_or(false)
                 {
                     let version = update.get("version").and_then(Value::as_str).unwrap_or("");
-                    self.notice = Some((true, i18n::t("发现新版本 {v}", &[("v", version)])));
+                    self.set_notice(true, i18n::t("发现新版本 {v}", &[("v", version)]));
                 } else {
-                    self.notice = Some((true, tr("已是最新版本")));
+                    self.set_notice(true, tr("已是最新版本"));
                 }
             }
             UiAction::ApplyUpdate => match self.controller.update_apply() {
-                Ok(_) => self.notice = Some((true, tr("正在下载更新…"))),
-                Err(error) => self.notice = Some((false, error)),
+                Ok(_) => self.set_notice(true, tr("正在下载更新…")),
+                Err(error) => self.set_notice(false, error),
             },
             UiAction::OpenDataDir => match self.controller.app_open_data_dir() {
                 Ok(_) => {}
-                Err(error) => self.notice = Some((false, error)),
+                Err(error) => self.set_notice(false, error),
             },
             UiAction::RevealConfig => match self.controller.app_reveal_config() {
                 Ok(_) => {}
-                Err(error) => self.notice = Some((false, error)),
+                Err(error) => self.set_notice(false, error),
             },
             UiAction::SetAddTab(tab) => self.add.tab = tab,
             UiAction::ProbeAddPhone => self.probe_add_phone(),
@@ -1060,7 +1440,7 @@ impl NativeApp {
                     if !name.is_empty() {
                         match self.controller.phone_rename(&id, &name) {
                             Ok(_) => self.rename_id = None,
-                            Err(error) => self.notice = Some((false, error)),
+                            Err(error) => self.set_notice(false, error),
                         }
                     }
                     self.reload();
@@ -1071,11 +1451,11 @@ impl NativeApp {
             UiAction::ConfirmDelete => {
                 if let Some(id) = self.confirm_delete.take() {
                     match self.controller.phone_remove(&id) {
-                        Ok(_) => self.notice = Some((
+                        Ok(_) => self.set_notice(
                             true,
                             tl("已删除设备", "Device removed", "デバイスを削除しました"),
-                        )),
-                        Err(error) => self.notice = Some((false, error)),
+                        ),
+                        Err(error) => self.set_notice(false, error),
                     }
                     self.reload();
                 }
@@ -1084,19 +1464,68 @@ impl NativeApp {
             UiAction::HealthCheck(id) => match self.controller.phone_health(&id) {
                 Ok(value) if !value.is_null() => {
                     let text = health_summary(&value);
-                    self.notice = Some((true, text));
+                    self.set_notice(true, text);
                 }
-                Ok(_) => self.notice = Some((false, tr("连接失败"))),
-                Err(error) => self.notice = Some((false, error)),
+                Ok(_) => self.set_notice(false, tr("连接失败")),
+                Err(error) => self.set_notice(false, error),
             },
             UiAction::DismissNotice => self.notice = None,
+            UiAction::CopyText { text, selected } => {
+                remember_clipboard_text(&self.controller.state, &text);
+                ctx.copy_text(text);
+                self.set_notice(true, tr(if selected { "已复制所选内容" } else { "短信内容已复制" }));
+            }
+            UiAction::CopyAddress(text) => {
+                remember_clipboard_text(&self.controller.state, &text);
+                ctx.copy_text(text);
+                self.set_notice(true, tr("号码已复制"));
+            }
         }
         if self.theme != old_theme {
             ctx.set_visuals(self.theme.visuals());
         }
         if (self.ui_scale - old_scale).abs() > f64::EPSILON {
-            ctx.set_pixels_per_point(self.ui_scale as f32);
+            apply_ui_zoom(ctx, self.ui_scale);
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TrayMenuEvent {
+    SyncAll,
+    SyncPhone(String),
+    ShowWindow,
+    ToggleAutostart,
+    Quit,
+}
+
+/// Quit ends the batch: no unrelated tray action can run after exit is
+/// requested, and no state reload can follow the quit command.
+fn actions_from_tray_events(events: impl IntoIterator<Item = String>) -> Vec<TrayMenuEvent> {
+    let mut actions = Vec::new();
+    for id in events {
+        let event = match id.as_str() {
+            "sync" => TrayMenuEvent::SyncAll,
+            "open" | "tray:click" => TrayMenuEvent::ShowWindow,
+            "autostart" => TrayMenuEvent::ToggleAutostart,
+            "quit" => TrayMenuEvent::Quit,
+            other => match other.strip_prefix("phone:") {
+                Some(phone_id) => TrayMenuEvent::SyncPhone(phone_id.to_string()),
+                None => continue,
+            },
+        };
+        let quit = event == TrayMenuEvent::Quit;
+        actions.push(event);
+        if quit {
+            break;
+        }
+    }
+    actions
+}
+
+fn remember_clipboard_text(state: &crate::controller::AppState, text: &str) {
+    if let Ok(mut last) = state.last_clipboard_text.lock() {
+        *last = Some(text.to_string());
     }
 }
 
@@ -1236,17 +1665,42 @@ fn primary_work_area() -> Option<toast::WorkArea> {
 }
 
 impl eframe::App for NativeApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // A hidden eframe app skips App::ui(). Tray Quit still must be consumed.
+        let mut dirty = self.drain_tray_events();
+        let now = chrono::Local::now();
+        let today = now.date_naive();
+        if today != self.last_local_day {
+            self.last_local_day = today;
+            self.reload();
+            dirty = true;
+        }
+        ctx.request_repaint_after(Duration::from_millis(
+            millis_until_next_local_midnight(now).saturating_add(100),
+        ));
+        if dirty {
+            ctx.request_repaint();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.ctx.is_none() {
             self.ctx = Some(ctx.clone());
         }
+        let ppp = ctx.pixels_per_point();
+        if let Some(command) = min_size_command_for(ppp, self.last_ppp) {
+            ctx.send_viewport_cmd(command);
+        }
+        self.last_ppp = Some(ppp);
         if self.start_hidden_pending {
             self.start_hidden_pending = false;
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(false));
             ctx.request_repaint();
         }
         if ui.input(|input| input.viewport().close_requested()) {
+            // While quitting, fall through: leaving `CancelClose` unsent lets
+            // eframe finish closing the window after this frame.
             let close_to_tray = self.snapshot["settings"]["closeToTray"]
                 .as_bool()
                 .unwrap_or(true);
@@ -1266,9 +1720,12 @@ impl eframe::App for NativeApp {
         self.drain_events(&ctx);
         self.drain_tray_events();
         self.tick_toasts();
+        self.expire_notice(&ctx);
+        self.sync_titlebar_theme();
 
         let mut action: Option<UiAction> = None;
-        if let Some((ok, text)) = self.notice.clone() {
+        if let Some(notice) = self.notice.clone() {
+            let Notice { ok, text, .. } = notice;
             let p = self.theme.palette();
             let color = if ok { p.ok } else { p.danger };
             egui::Panel::bottom("native-notice-bar")
@@ -1319,6 +1776,9 @@ impl eframe::App for NativeApp {
         if !matches!(self.page, Page::Main) {
             self.appearance_open = false;
         }
+        if !matches!(self.page, Page::Main) || self.filter.address.is_some() {
+            self.date_range_open = false;
+        }
         match self.page {
             Page::Main => {
                 self.header(ui, &mut action);
@@ -1332,7 +1792,6 @@ impl eframe::App for NativeApp {
             }
             Page::Settings => self.settings_page(ui, &mut action),
             Page::Devices => self.devices_page(ui, &mut action),
-            Page::About => self.about_page(ui, &mut action),
             Page::AddPhone => self.add_phone_page(ui, &mut action),
         }
         if let Some(action) = action {
@@ -1348,11 +1807,14 @@ impl eframe::App for NativeApp {
             self.toast_born.retain(|(existing, _)| *existing != id);
             if opened {
                 if let Some(card) = card {
+                    let date_range = self.filter.date_range;
                     self.filter = ViewFilter::default();
+                    self.filter.date_range = date_range;
                     self.filter.address = Some(card.address.clone());
                     self.filter.phone_id = Some(card.phone_id.clone());
                     self.query_text.clear();
                     self.page = Page::Main;
+                    self.scroll_top = true;
                     let _ = self.controller.messages_seen(&card.address);
                     self.controller.show_window();
                     self.reload();
@@ -1428,7 +1890,7 @@ impl Platform for DesktopPlatform {
     fn set_ui_scale(&self, scale: f64) {
         if let Ok(guard) = self.ctx.lock() {
             if let Some(ctx) = guard.as_ref() {
-                ctx.set_pixels_per_point(scale as f32);
+                apply_ui_zoom(ctx, scale);
                 ctx.request_repaint();
             }
         }
@@ -1486,8 +1948,12 @@ pub fn run() -> eframe::Result<()> {
         &i18n::system_locale(),
     );
     i18n::set_lang(lang);
-    let start_hidden = crate::platform_win::start_hidden_from_args(std::env::args())
-        || store.setting_bool("startHidden", false);
+    // A manual double-click always opens the main window. Only the boot
+    // registration may start in tray, and only when "启动后最小化" is on.
+    let start_hidden = crate::platform_win::should_start_hidden(
+        std::env::args(),
+        store.setting_bool("startHidden", false),
+    );
 
     let (tx, rx) = std::sync::mpsc::channel::<AppEvent>();
     let tx = Arc::new(std::sync::Mutex::new(tx));
@@ -1511,7 +1977,7 @@ pub fn run() -> eframe::Result<()> {
         let repaint = repaint_ctx.clone();
         let _ = std::thread::Builder::new()
             .name("toast-demo".into())
-            .stack_size(64 * 1024)
+            .stack_size(256 * 1024)
             .spawn(move || {
                 std::thread::sleep(Duration::from_millis(1200));
                 let now = std::time::SystemTime::now()
@@ -1549,7 +2015,7 @@ pub fn run() -> eframe::Result<()> {
         let startup = controller.clone();
         let _ = std::thread::Builder::new()
             .name("sync-on-start".into())
-            .stack_size(64 * 1024)
+            .stack_size(256 * 1024)
             .spawn(move || {
                 std::thread::sleep(Duration::from_millis(4000));
                 let sync_on_start = startup
@@ -1566,7 +2032,7 @@ pub fn run() -> eframe::Result<()> {
         let startup = controller.clone();
         let _ = std::thread::Builder::new()
             .name("health-on-start".into())
-            .stack_size(64 * 1024)
+            .stack_size(256 * 1024)
             .spawn(move || {
                 std::thread::sleep(Duration::from_millis(2500));
                 let snapshot = startup.ui_snapshot();
@@ -1584,7 +2050,7 @@ pub fn run() -> eframe::Result<()> {
         let startup = controller.clone();
         let _ = std::thread::Builder::new()
             .name("update-on-start".into())
-            .stack_size(64 * 1024)
+            .stack_size(256 * 1024)
             .spawn(move || {
                 std::thread::sleep(Duration::from_millis(8000));
                 let _ = startup.run_update_check();
@@ -1628,6 +2094,7 @@ pub fn run() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::{Pos2, Rect, Vec2};
 
     #[test]
     fn theme_names_round_trip_and_unknown_is_dark() {
@@ -1659,4 +2126,326 @@ mod tests {
         assert_eq!(clamp_ui_scale(99.0), 1.5);
         assert_eq!(clamp_ui_scale(f64::NAN), 1.1);
     }
+
+    #[test]
+    fn min_size_is_resent_when_the_scale_factor_changes() {
+        assert!(min_size_command_for(1.0, None).is_some());
+        assert!(min_size_command_for(1.0, Some(1.0)).is_none());
+        assert!(min_size_command_for(1.0005, Some(1.0)).is_none());
+        assert!(min_size_command_for(1.5, Some(1.0)).is_some());
+        assert!(matches!(
+            min_size_command_for(1.5, Some(1.0)),
+            Some(egui::ViewportCommand::MinInnerSize(size))
+                if size == egui::Vec2::new(MIN_WIDTH, MIN_HEIGHT)
+        ));
+    }
+
+    #[test]
+    fn ui_zoom_preserves_native_hidpi_scale() {
+        let ctx = egui::Context::default();
+        let dpi_input = || {
+            let mut input = egui::RawInput::default();
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(1.5);
+            input
+        };
+        let mut frame = ctx.run_ui(dpi_input(), |_| {});
+        frame.textures_delta.clear();
+
+        apply_ui_zoom(&ctx, 1.0);
+        let mut frame = ctx.run_ui(dpi_input(), |_| {});
+        frame.textures_delta.clear();
+        assert_eq!(ctx.native_pixels_per_point(), Some(1.5));
+        assert!((ctx.zoom_factor() - 1.0).abs() < 1e-6);
+        assert!((ctx.pixels_per_point() - 1.5).abs() < 1e-6);
+
+        apply_ui_zoom(&ctx, 1.1);
+        let mut frame = ctx.run_ui(dpi_input(), |_| {});
+        frame.textures_delta.clear();
+        assert!((ctx.zoom_factor() - 1.1).abs() < 1e-6);
+        assert!((ctx.pixels_per_point() - 1.65).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tray_quit_stops_the_batch_and_never_reloads() {
+        assert_eq!(
+            actions_from_tray_events(vec!["sync".to_string(), "quit".to_string(), "open".to_string()]),
+            vec![TrayMenuEvent::SyncAll, TrayMenuEvent::Quit],
+        );
+        assert_eq!(
+            actions_from_tray_events(vec!["quit".to_string(), "phone:P1".to_string()]),
+            vec![TrayMenuEvent::Quit],
+        );
+        assert_eq!(
+            actions_from_tray_events(vec!["phone:P1".to_string(), "quit".to_string()]),
+            vec![TrayMenuEvent::SyncPhone("P1".to_string()), TrayMenuEvent::Quit],
+        );
+    }
+
+    #[test]
+    fn quit_action_requests_process_exit_exactly_once() {
+        use std::sync::atomic::AtomicUsize;
+        struct CountingPlatform(Arc<AtomicUsize>);
+        impl crate::platform::Platform for CountingPlatform {
+            fn quit_application(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let exit_count = Arc::new(AtomicUsize::new(0));
+        let platform: Arc<dyn crate::platform::Platform> = Arc::new(CountingPlatform(exit_count.clone()));
+        let dir = std::env::temp_dir().join(format!("native-tray-quit-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = crate::core::store::Store::new(dir.clone());
+        let controller = Controller::new(dir.clone(), store, Arc::new(|_| {}), platform);
+        controller.quit();
+        assert_eq!(exit_count.load(Ordering::SeqCst), 1);
+        assert!(controller.state.quitting.load(Ordering::SeqCst));
+        drop(controller);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn success_notice_auto_dismisses_after_four_seconds() {
+        let born = Instant::now();
+        let notice = Notice::new(true, "同步完成", born);
+        assert_eq!(
+            notice.remaining_at(born),
+            Some(Notice::SUCCESS_VISIBLE_FOR)
+        );
+        let before_deadline = born + Duration::from_millis(3_999);
+        assert!(!notice.is_expired_at(before_deadline));
+        assert_eq!(
+            notice.remaining_at(before_deadline),
+            Some(Duration::from_millis(1))
+        );
+        let deadline = born + Notice::SUCCESS_VISIBLE_FOR;
+        assert!(notice.is_expired_at(deadline));
+        assert_eq!(notice.remaining_at(deadline), None);
+    }
+
+    #[test]
+    fn error_notice_remains_until_dismissed() {
+        let born = Instant::now();
+        let notice = Notice::new(false, "连接失败", born);
+        let much_later = born + Duration::from_secs(3600);
+        assert!(!notice.is_expired_at(much_later));
+        assert_eq!(notice.remaining_at(much_later), None);
+    }
+
+    #[test]
+    fn message_layout_tracks_heights_and_visible_rows() {
+        let mut layout = MessageLayout::new();
+        assert!(layout.begin("thread".to_string(), 4));
+        assert!(
+            !layout.begin("thread".to_string(), 4),
+            "the same thread must keep its measurements"
+        );
+        assert_eq!(layout.heights.len(), 4);
+        assert_eq!(layout.total_height(), 4.0 * MESSAGE_ROW_ESTIMATE);
+
+        layout.set_height(0, 100.0);
+        layout.set_height(1, 50.0);
+        layout.set_height(2, 50.0);
+        layout.set_height(3, 50.0);
+        assert_eq!(layout.total_height(), 250.0);
+        assert!(layout.measured.iter().all(|done| *done));
+
+        // Rows 1 and 2 cover y 100..=200, counted from the newest row at the top.
+        assert_eq!(layout.visible_range(100.0, 200.0), (1, 3, 100.0));
+
+        // A resize invalidates the measurements but keeps them as estimates.
+        layout.retarget_width(7);
+        assert!(layout.measured.iter().all(|done| !*done));
+        assert_eq!(layout.total_height(), 250.0);
+
+        // Deletions shift every index, so the survivors are re-measured.
+        assert!(!layout.begin("thread".to_string(), 2));
+        assert_eq!(layout.heights.len(), 2);
+        assert!(layout.measured.iter().all(|done| !*done));
+
+        // A new thread starts from scratch.
+        assert!(layout.begin("other".to_string(), 2));
+        assert_eq!(layout.total_height(), 2.0 * MESSAGE_ROW_ESTIMATE);
+    }
+
+    #[test]
+    fn new_messages_at_the_top_shift_cached_row_heights_down() {
+        let mut layout = MessageLayout::new();
+        layout.begin("thread".to_string(), 2);
+        layout.set_height(0, 71.0);
+        layout.set_height(1, 82.0);
+
+        // One newer message prepends: the old measured rows move down intact
+        // while the new top row waits for its own measurement.
+        assert!(!layout.begin("thread".to_string(), 3));
+        assert_eq!(
+            layout.heights,
+            vec![MESSAGE_ROW_ESTIMATE, 71.0, 82.0]
+        );
+        // The old top row is re-measured because its day pill may disappear
+        // when the newcomer shares its day; deeper rows keep their heights.
+        assert_eq!(layout.measured, vec![false, false, true]);
+        assert_eq!(layout.total_height(), MESSAGE_ROW_ESTIMATE + 71.0 + 82.0);
+        assert_eq!(layout.visible_range(0.0, 50.0), (0, 1, 0.0));
+        assert_eq!(layout.visible_range(0.0, 100.0), (0, 2, 0.0));
+    }
+
+    #[test]
+    fn message_measurement_walks_newest_first_with_day_pills_at_group_starts() {
+        let dir = std::env::temp_dir().join(format!(
+            "native-layout-order-{}-{}",
+            std::process::id(),
+            crate::core::store::now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::new(dir.clone());
+        let day = 1_700_000_000_000i64;
+        let step = 86_400_000i64;
+        let rows = vec![
+            json!({"id": 1, "address": "10086", "body": "day1 oldest", "date": day, "type": "inbox"}),
+            json!({"id": 2, "address": "10086", "body": "day1 newer", "date": day + 1_000, "type": "inbox"}),
+            json!({"id": 3, "address": "10086", "body": "day2 only", "date": day + step, "type": "sent"}),
+            json!({"id": 4, "address": "10086", "body": "day3 older", "date": day + 2 * step, "type": "inbox"}),
+            json!({"id": 5, "address": "10086", "body": "day3 newest", "date": day + 2 * step + 1_000, "type": "inbox"}),
+        ];
+        store.upsert_messages("p1", &rows);
+        let controller = Controller::headless(dir.clone(), store);
+        let filter = ViewFilter {
+            phone_id: Some("p1".into()),
+            address: Some("10086".into()),
+            ..Default::default()
+        };
+        let p = ThemeChoice::Dark.palette();
+        let ctx = egui::Context::default();
+        let mut layout = MessageLayout::new();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let painter = ui.painter();
+            assert!(layout.begin("order-test".into(), rows.len()));
+            let expected: Vec<f32> = [
+                ("day3 newest", false, day + 2 * step + 1_000, true),
+                ("day3 older", false, day + 2 * step, false),
+                ("day2 only", true, day + step, true),
+                ("day1 newer", false, day + 1_000, true),
+                ("day1 oldest", false, day, false),
+            ]
+            .into_iter()
+            .map(|(body, outgoing, date, show_day)| {
+                pages::measure_message_row(
+                    painter, &p, 620.0, body, outgoing, date, show_day,
+                )
+            })
+            .collect();
+            // Budget 2 forces all three fill calls, including the chunk
+            // boundary checks that borrow the newer neighbour as a boundary.
+            for _ in 0..3 {
+                layout.fill(&controller, &filter, painter, &p, 620.0, 2);
+            }
+            assert!(layout.measured.iter().all(|done| *done));
+            assert_eq!(layout.heights, expected);
+            assert!(
+                layout.heights[0] > layout.heights[1],
+                "the first row of a day group carries the pill band"
+            );
+        });
+        output.textures_delta.clear();
+        drop(controller);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn message_layout_falls_back_to_the_last_row_when_nothing_is_visible() {
+        let mut layout = MessageLayout::new();
+        layout.begin("thread".to_string(), 3);
+        let (start, end, top) = layout.visible_range(10_000.0, 11_000.0);
+        assert_eq!((start, end), (2, 3));
+        assert_eq!(top, 2.0 * MESSAGE_ROW_ESTIMATE);
+    }
+
+    #[test]
+    fn date_range_labels_and_empty_state_copy_are_translated() {
+        for key in [
+            "按日期筛选",
+            "全部日期",
+            "当天",
+            "三天内",
+            "一周内",
+            "一个月内",
+            "{range}没有短信",
+            "查看全部日期",
+        ] {
+            assert!(
+                crate::core::i18n::has_key(key),
+                "{key} is missing from the generated dictionary"
+            );
+        }
+        for range in DateRange::OPTIONS {
+            assert!(crate::core::i18n::has_key(range.label()));
+        }
+        assert_eq!(
+            DateRange::OPTIONS.map(DateRange::label),
+            ["全部日期", "当天", "三天内", "一周内", "一个月内"]
+        );
+        assert_eq!(
+            DateRange::OPTIONS.map(DateRange::key),
+            ["all", "today", "3d", "7d", "30d"]
+        );
+    }
+
+    #[test]
+    fn message_copy_labels_are_translated() {
+        for key in [
+            "复制短信内容",
+            "复制所选内容",
+            "短信内容已复制",
+            "已复制所选内容",
+            "右键可复制短信",
+            "复制号码",
+            "号码已复制",
+        ] {
+            assert!(
+                crate::core::i18n::has_key(key),
+                "{key} is missing from the generated dictionary"
+            );
+        }
+    }
+
+#[test]
+fn message_row_menu_offers_full_body_and_number_copy_actions() {
+    let ctx = egui::Context::default();
+    ctx.set_visuals(ThemeChoice::Dark.visuals());
+    let body = "完整正文：包含换行\n和链接 https://example.com/a?b=1&c=2";
+    let address = "10086";
+    let mut seen = Vec::new();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+            ..Default::default()
+        },
+        |ui| {
+            pages::message_row_menu_ui(ui, body, address, &ThemeChoice::Dark.palette(), None);
+            pages::message_row_menu_ui(ui, body, address, &ThemeChoice::Dark.palette(), Some("验证码 628491"));
+        },
+    );
+    fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape { egui::Shape::Text(text) => out.push(text.galley.text().to_string()), egui::Shape::Vec(v) => for shape in v { collect(shape, out); }, _ => {} }
+    }
+    for clip in &output.shapes { collect(&clip.shape, &mut seen); }
+    assert!(seen.iter().any(|l| l == &tr("复制短信内容")), "{seen:?}");
+    assert!(seen.iter().any(|l| l == &tr("复制号码")), "{seen:?}");
+    assert!(seen.iter().any(|l| l == &tr("右键可复制短信")), "{seen:?}");
+    assert!(seen.iter().any(|l| l == &tr("复制所选内容")), "{seen:?}");
+    output.textures_delta.clear();
+}
+}
+
+
+#[test]
+fn process_language_uses_native_i18n_for_copy_strings() {
+    assert_eq!(tr("复制短信内容"), crate::core::i18n::t("复制短信内容", &[]));
+    assert_eq!(tr("复制号码"), crate::core::i18n::t("复制号码", &[]));
+    assert!(tr("右键可复制短信").contains("复制") || !tr("右键可复制短信").contains("右键"));
 }

@@ -2,8 +2,9 @@
 //!
 //! Everything here is painted with egui's own shape/text primitives: no
 //! images, fonts, shaders, blur layers or background timers. Palette values
-//! follow the shared "glass" colours of the Electron UI, flattened into
-//! opaque WinUI-like surfaces so the idle footprint stays unchanged.
+//! follow the Open Design proposal "三张纸，一抹松青": three solid themes
+//! (松烟 / 月白 / 宣纸) with a shared 松青 accent. Values are opaque HEX
+//! tokens, so no blur layers or extra allocations are needed to paint them.
 
 use eframe::egui::{
     self, Align, Color32, FontFamily, FontId, Pos2, Rect, Response, RichText, Sense,
@@ -12,6 +13,12 @@ use eframe::egui::{
 use eframe::egui::text::{LayoutJob, TextWrapping};
 
 use super::ThemeChoice;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AvatarColors {
+    pub bg: Color32,
+    pub fg: Color32,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
@@ -29,12 +36,15 @@ pub struct Palette {
     pub faint: Color32,
     pub accent: Color32,
     pub accent_hover: Color32,
+    pub accent_pressed: Color32,
     pub accent_text: Color32,
     pub accent_soft: Color32,
     pub ok: Color32,
     pub ok_soft: Color32,
     pub warn: Color32,
+    pub warn_soft: Color32,
     pub danger: Color32,
+    pub danger_text: Color32,
     pub danger_soft: Color32,
     pub input_bg: Color32,
     pub input_border: Color32,
@@ -42,104 +52,176 @@ pub struct Palette {
     pub bubble_out: Color32,
     pub bubble_out_text: Color32,
     pub bubble_out_muted: Color32,
-    pub shadowless_overlay: Color32,
+    pub overlay: Color32,
+    pub titlebar_bg: Color32,
+    pub titlebar_text: Color32,
+    /// Eight low-chroma background/foreground pairs, assigned stably by the
+    /// same FNV hash for a given address within every theme.
+    pub avatars: [AvatarColors; 8],
 }
 
 pub fn alpha(color: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), a)
 }
 
+/// Exact RGB token from the Open Design palette (solid, never alpha-blended).
+const fn hex(value: u32) -> Color32 {
+    Color32::from_rgb(
+        ((value >> 16) & 0xFF) as u8,
+        ((value >> 8) & 0xFF) as u8,
+        (value & 0xFF) as u8,
+    )
+}
+
+const fn av(bg: u32, fg: u32) -> AvatarColors {
+    AvatarColors {
+        bg: hex(bg),
+        fg: hex(fg),
+    }
+}
+
 pub fn palette(theme: ThemeChoice) -> Palette {
     match theme {
+        // 松烟 · 深色. The warm off-white text sits on green-black paper;
+        // the shared 松青 accent becomes a light celadon for dark surfaces.
         ThemeChoice::Dark => Palette {
-            bg: Color32::from_rgb(6, 6, 10),
-            sidebar: Color32::from_rgb(11, 12, 20),
-            topbar: Color32::from_rgb(9, 10, 17),
-            surface: Color32::from_rgb(17, 19, 31),
-            surface_alt: Color32::from_rgb(23, 26, 42),
-            surface_hover: Color32::from_rgb(30, 34, 54),
-            surface_active: Color32::from_rgb(38, 43, 70),
-            border: Color32::from_rgb(34, 37, 56),
-            border_strong: Color32::from_rgb(62, 67, 96),
-            text: Color32::from_rgb(244, 245, 252),
-            muted: Color32::from_rgb(163, 170, 198),
-            faint: Color32::from_rgb(108, 116, 148),
-            accent: Color32::from_rgb(125, 140, 255),
-            accent_hover: Color32::from_rgb(149, 162, 255),
-            accent_text: Color32::from_rgb(10, 12, 26),
-            accent_soft: Color32::from_rgba_unmultiplied(125, 140, 255, 36),
-            ok: Color32::from_rgb(94, 227, 168),
-            ok_soft: Color32::from_rgba_unmultiplied(75, 220, 155, 26),
-            warn: Color32::from_rgb(255, 193, 115),
-            danger: Color32::from_rgb(255, 126, 150),
-            danger_soft: Color32::from_rgba_unmultiplied(255, 126, 150, 28),
-            input_bg: Color32::from_rgb(13, 15, 26),
-            input_border: Color32::from_rgb(45, 49, 74),
-            bubble_in: Color32::from_rgb(24, 27, 44),
-            bubble_out: Color32::from_rgb(88, 101, 222),
-            bubble_out_text: Color32::from_rgb(248, 249, 255),
-            bubble_out_muted: Color32::from_rgba_unmultiplied(248, 249, 255, 205),
-            shadowless_overlay: Color32::from_rgb(26, 29, 48),
+            bg: hex(0x0B100E),
+            sidebar: hex(0x101613),
+            topbar: hex(0x0E1512),
+            surface: hex(0x16201C),
+            surface_alt: hex(0x1C2823),
+            surface_hover: hex(0x22312B),
+            surface_active: hex(0x293B34),
+            border: hex(0x24332D),
+            border_strong: hex(0x3A5046),
+            text: hex(0xF3EFE4),
+            muted: hex(0xB4C0B7),
+            faint: hex(0x8FA096),
+            accent: hex(0x8EC5B8),
+            accent_hover: hex(0xA3D5C9),
+            accent_pressed: hex(0x73A99D),
+            accent_text: hex(0x0A1A16),
+            accent_soft: hex(0x1F4038),
+            ok: hex(0x82D0A2),
+            ok_soft: hex(0x1C352B),
+            warn: hex(0xE5B56D),
+            warn_soft: hex(0x3A2F1F),
+            danger: hex(0xE9968D),
+            danger_text: hex(0x2B0F10),
+            danger_soft: hex(0x3A2523),
+            input_bg: hex(0x0D1411),
+            input_border: hex(0x2A3A33),
+            bubble_in: hex(0x17221D),
+            bubble_out: hex(0x215C55),
+            bubble_out_text: hex(0xF4F1E6),
+            bubble_out_muted: hex(0xB9D3CA),
+            overlay: hex(0x18241F),
+            titlebar_bg: hex(0x090D0C),
+            titlebar_text: hex(0x98AAA1),
+            avatars: [
+                av(0x1A443E, 0x9CD8CC),
+                av(0x203D56, 0xA9CBE8),
+                av(0x46351F, 0xEFCB92),
+                av(0x482B29, 0xF1B6A6),
+                av(0x2E4228, 0xBDD6A0),
+                av(0x3B2E4A, 0xD5BCE8),
+                av(0x42381E, 0xEAD391),
+                av(0x2B3D42, 0xBCCED4),
+            ],
         },
+        // 月白 · 冷白. Deep pine-teal ink on cool paper; high-contrast
+        // light text is reserved for filled accents and outgoing bubbles.
         ThemeChoice::Light => Palette {
-            bg: Color32::from_rgb(241, 243, 248),
-            sidebar: Color32::from_rgb(231, 234, 241),
-            topbar: Color32::from_rgb(231, 234, 241),
-            surface: Color32::from_rgb(251, 252, 254),
-            surface_alt: Color32::from_rgb(239, 242, 248),
-            surface_hover: Color32::from_rgb(226, 231, 241),
-            surface_active: Color32::from_rgb(213, 221, 239),
-            border: Color32::from_rgb(214, 220, 232),
-            border_strong: Color32::from_rgb(181, 190, 208),
-            text: Color32::from_rgb(23, 26, 36),
-            muted: Color32::from_rgb(86, 96, 116),
-            faint: Color32::from_rgb(123, 132, 152),
-            accent: Color32::from_rgb(64, 92, 238),
-            accent_hover: Color32::from_rgb(48, 76, 222),
-            accent_text: Color32::from_rgb(255, 255, 255),
-            accent_soft: Color32::from_rgba_unmultiplied(79, 107, 255, 24),
-            ok: Color32::from_rgb(20, 142, 94),
-            ok_soft: Color32::from_rgba_unmultiplied(20, 142, 94, 20),
-            warn: Color32::from_rgb(172, 108, 24),
-            danger: Color32::from_rgb(200, 58, 84),
-            danger_soft: Color32::from_rgba_unmultiplied(200, 58, 84, 20),
-            input_bg: Color32::from_rgb(255, 255, 255),
-            input_border: Color32::from_rgb(194, 202, 219),
-            bubble_in: Color32::from_rgb(255, 255, 255),
-            bubble_out: Color32::from_rgb(64, 92, 238),
-            bubble_out_text: Color32::from_rgb(255, 255, 255),
-            bubble_out_muted: Color32::from_rgba_unmultiplied(255, 255, 255, 208),
-            shadowless_overlay: Color32::from_rgb(250, 251, 254),
+            bg: hex(0xEDF2F0),
+            sidebar: hex(0xE5ECE9),
+            topbar: hex(0xE5ECE9),
+            surface: hex(0xFBFCFA),
+            surface_alt: hex(0xE9EFEC),
+            surface_hover: hex(0xD5E2DC),
+            surface_active: hex(0xC8DBD6),
+            border: hex(0xD3DEDA),
+            border_strong: hex(0xB1C4BD),
+            text: hex(0x162420),
+            muted: hex(0x455953),
+            faint: hex(0x4F665F),
+            accent: hex(0x0E6764),
+            accent_hover: hex(0x0A5654),
+            accent_pressed: hex(0x084846),
+            accent_text: hex(0xF7FBF9),
+            accent_soft: hex(0xCBE4DE),
+            ok: hex(0x1A7652),
+            ok_soft: hex(0xDDF0E5),
+            warn: hex(0x945C10),
+            warn_soft: hex(0xF6EAD3),
+            danger: hex(0xAE3F4B),
+            danger_text: hex(0xFFF9F2),
+            danger_soft: hex(0xF7E2E1),
+            input_bg: hex(0xFFFFFF),
+            input_border: hex(0xC3D3CD),
+            bubble_in: hex(0xFCFDFB),
+            bubble_out: hex(0x14615D),
+            bubble_out_text: hex(0xF7F5EB),
+            bubble_out_muted: hex(0xC4DEDA),
+            overlay: hex(0xF8FAF8),
+            titlebar_bg: hex(0xE1EAE7),
+            titlebar_text: hex(0x3D524C),
+            avatars: [
+                av(0xC9E8DF, 0x0B5C55),
+                av(0xCDE2F3, 0x184B77),
+                av(0xF3DDBB, 0x754812),
+                av(0xF6D5CD, 0x91392E),
+                av(0xDDEAC9, 0x405B1B),
+                av(0xE8D6EF, 0x653A7D),
+                av(0xF1E4B9, 0x6B5410),
+                av(0xD5E3E8, 0x355663),
+            ],
         },
+        // 宣纸 · 米白. Warm paper with a deeper jade accent; muted text is
+        // darkened relative to the old palette to stay legible on cream.
         ThemeChoice::Paper => Palette {
-            bg: Color32::from_rgb(233, 226, 211),
-            sidebar: Color32::from_rgb(222, 213, 195),
-            topbar: Color32::from_rgb(222, 213, 195),
-            surface: Color32::from_rgb(243, 238, 227),
-            surface_alt: Color32::from_rgb(230, 222, 205),
-            surface_hover: Color32::from_rgb(219, 208, 186),
-            surface_active: Color32::from_rgb(207, 195, 170),
-            border: Color32::from_rgb(204, 194, 173),
-            border_strong: Color32::from_rgb(166, 153, 130),
-            text: Color32::from_rgb(31, 26, 20),
-            muted: Color32::from_rgb(92, 81, 66),
-            faint: Color32::from_rgb(128, 115, 96),
-            accent: Color32::from_rgb(83, 100, 236),
-            accent_hover: Color32::from_rgb(68, 85, 220),
-            accent_text: Color32::from_rgb(255, 255, 255),
-            accent_soft: Color32::from_rgba_unmultiplied(95, 111, 245, 26),
-            ok: Color32::from_rgb(26, 126, 88),
-            ok_soft: Color32::from_rgba_unmultiplied(26, 126, 88, 20),
-            warn: Color32::from_rgb(152, 98, 22),
-            danger: Color32::from_rgb(186, 54, 77),
-            danger_soft: Color32::from_rgba_unmultiplied(186, 54, 77, 20),
-            input_bg: Color32::from_rgb(248, 244, 236),
-            input_border: Color32::from_rgb(196, 184, 162),
-            bubble_in: Color32::from_rgb(250, 246, 239),
-            bubble_out: Color32::from_rgb(83, 100, 236),
-            bubble_out_text: Color32::from_rgb(255, 255, 255),
-            bubble_out_muted: Color32::from_rgba_unmultiplied(255, 255, 255, 208),
-            shadowless_overlay: Color32::from_rgb(244, 239, 229),
+            bg: hex(0xF1ECE2),
+            sidebar: hex(0xEAE3D6),
+            topbar: hex(0xEAE3D6),
+            surface: hex(0xFBF8F1),
+            surface_alt: hex(0xEDE6D9),
+            surface_hover: hex(0xE5DCCB),
+            surface_active: hex(0xD7CBB8),
+            border: hex(0xDCD1BF),
+            border_strong: hex(0xBFB19B),
+            text: hex(0x271F18),
+            muted: hex(0x625445),
+            faint: hex(0x6B5D4D),
+            accent: hex(0x1D5E55),
+            accent_hover: hex(0x164D45),
+            accent_pressed: hex(0x113F39),
+            accent_text: hex(0xFCF7EB),
+            accent_soft: hex(0xC9DDCC),
+            ok: hex(0x2B6B4D),
+            ok_soft: hex(0xE3EBDD),
+            warn: hex(0x8C5B12),
+            warn_soft: hex(0xF3E6CD),
+            danger: hex(0xA23E45),
+            danger_text: hex(0xFFF9F0),
+            danger_soft: hex(0xF4E0DB),
+            input_bg: hex(0xFEFCF8),
+            input_border: hex(0xCDBFAB),
+            bubble_in: hex(0xFCF9F2),
+            bubble_out: hex(0x225C50),
+            bubble_out_text: hex(0xFCF5E8),
+            bubble_out_muted: hex(0xC8D9CE),
+            overlay: hex(0xF8F4EB),
+            titlebar_bg: hex(0xE6DED0),
+            titlebar_text: hex(0x514538),
+            avatars: [
+                av(0xCBE5D9, 0x145247),
+                av(0xD0E1E9, 0x234F68),
+                av(0xEFD7B5, 0x6E4414),
+                av(0xF1D0C3, 0x893A2D),
+                av(0xE0E5C2, 0x4A591B),
+                av(0xE8D3DB, 0x6A3B53),
+                av(0xEFE0A9, 0x655010),
+                av(0xE3D6C4, 0x524638),
+            ],
         },
     }
 }
@@ -197,6 +279,8 @@ pub enum Icon {
     Globe,
     Bell,
     Clock,
+    Calendar,
+    ChevronDown,
     Storage,
 }
 
@@ -378,6 +462,20 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             pen.line(&[(0.5, 0.5), (0.5, 0.3)]);
             pen.line(&[(0.5, 0.5), (0.65, 0.59)]);
         }
+        Icon::Calendar => {
+            pen.round_rect(0.14, 0.2, 0.86, 0.86, 0.08, false);
+            pen.line(&[(0.14, 0.38), (0.86, 0.38)]);
+            pen.line(&[(0.32, 0.1), (0.32, 0.26)]);
+            pen.line(&[(0.68, 0.1), (0.68, 0.26)]);
+            pen.circle(0.33, 0.55, 0.045, true);
+            pen.circle(0.5, 0.55, 0.045, true);
+            pen.circle(0.67, 0.55, 0.045, true);
+            pen.circle(0.33, 0.71, 0.045, true);
+            pen.circle(0.5, 0.71, 0.045, true);
+        }
+        Icon::ChevronDown => {
+            pen.line(&[(0.24, 0.38), (0.5, 0.64), (0.76, 0.38)]);
+        }
         Icon::Storage => {
             pen.round_rect(0.16, 0.16, 0.84, 0.4, 0.07, false);
             pen.round_rect(0.16, 0.4, 0.84, 0.62, 0.07, false);
@@ -393,6 +491,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
 pub enum ButtonKind {
     Primary,
     Secondary,
+    Ghost,
     Danger,
     DangerGhost,
 }
@@ -473,7 +572,7 @@ fn button_inner(
     let (fill, stroke, text_color) = match kind {
         ButtonKind::Primary => (
             if pressed {
-                p.accent.gamma_multiply(0.86)
+                p.accent_pressed
             } else if hovered {
                 p.accent_hover
             } else {
@@ -483,18 +582,37 @@ fn button_inner(
             p.accent_text,
         ),
         ButtonKind::Secondary => (
-            if hovered { p.surface_hover } else { p.surface },
-            Stroke::new(1.0, if hovered { p.border_strong } else { p.border }),
+            if pressed {
+                p.surface_active
+            } else if hovered {
+                p.surface_hover
+            } else {
+                p.surface
+            },
+            Stroke::new(1.0, if hovered || pressed { p.border_strong } else { p.border }),
             p.text,
         ),
         ButtonKind::Danger => (
-            if hovered { p.danger.gamma_multiply(1.1) } else { p.danger },
-            Stroke::NONE,
-            if p.danger.r() > 150 && p.danger.g() < 150 {
-                Color32::from_rgb(255, 255, 255)
+            if pressed {
+                p.danger.gamma_multiply(0.88)
+            } else if hovered {
+                p.danger.gamma_multiply(1.1)
             } else {
-                Color32::from_rgb(20, 10, 14)
+                p.danger
             },
+            Stroke::NONE,
+            p.danger_text,
+        ),
+        ButtonKind::Ghost => (
+            if pressed {
+                p.surface_active
+            } else if hovered {
+                p.surface_hover
+            } else {
+                Color32::TRANSPARENT
+            },
+            Stroke::NONE,
+            p.text,
         ),
         ButtonKind::DangerGhost => (
             if hovered { p.danger_soft } else { Color32::TRANSPARENT },
@@ -510,7 +628,11 @@ fn button_inner(
             .rect_stroke(rect, 9.0, stroke, StrokeKind::Inside);
     }
     let content_w = icon_w + gap + text_width(ui, label, 13.0);
-    let start_x = rect.center().x - content_w * 0.5;
+    let start_x = if matches!(kind, ButtonKind::Ghost) {
+        rect.left() + _pad
+    } else {
+        rect.center().x - content_w * 0.5
+    };
     if let Some(icon) = icon {
         let icon_rect = Rect::from_center_size(
             Pos2::new(start_x + icon_w * 0.5, rect.center().y),
@@ -531,7 +653,7 @@ fn button_inner(
 
 /// Pill used for single-choice controls (theme, language, sync intervals).
 pub fn pill(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> Response {
-    pill_inner(ui, p, label, selected, None, 0.0)
+    pill_inner(ui, p, label, selected, None)
 }
 
 pub fn pill_width(ui: &Ui, label: &str, swatch: bool) -> f32 {
@@ -541,12 +663,7 @@ pub fn pill_width(ui: &Ui, label: &str, swatch: bool) -> f32 {
 
 /// Pill with a small colour swatch, used for theme selection.
 pub fn theme_pill(ui: &mut Ui, p: &Palette, label: &str, selected: bool, swatch: Color32) -> Response {
-    pill_inner(ui, p, label, selected, Some(swatch), swatch_border(p, swatch))
-}
-
-fn swatch_border(_p: &Palette, swatch: Color32) -> f32 {
-    // Border uses the swatch itself, kept separate to make the call-site clear.
-    swatch.r() as f32 * 0.0 + 1.0
+    pill_inner(ui, p, label, selected, Some(swatch))
 }
 
 fn pill_inner(
@@ -555,7 +672,6 @@ fn pill_inner(
     label: &str,
     selected: bool,
     swatch: Option<Color32>,
-    _swatch_stroke: f32,
 ) -> Response {
     let width = pill_width(ui, label, swatch.is_some());
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
@@ -590,7 +706,8 @@ fn pill_inner(
         let c = Pos2::new(start_x + 4.0, rect.center().y);
         ui.painter().circle_filled(c, 4.0, color);
         if selected {
-            ui.painter().circle_stroke(c, 4.0, Stroke::new(1.0, Color32::from_white_alpha(130)));
+            ui.painter()
+                .circle_stroke(c, 4.0, Stroke::new(1.0, p.accent_text));
         }
     }
     let galley = ui
@@ -609,8 +726,15 @@ fn pill_inner(
 pub fn toggle_switch(ui: &mut Ui, p: &Palette, on: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
     let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
     let track = if on {
-        if hovered { p.accent_hover } else { p.accent }
+        if pressed {
+            p.accent_pressed
+        } else if hovered {
+            p.accent_hover
+        } else {
+            p.accent
+        }
     } else if hovered {
         p.border_strong
     } else {
@@ -830,54 +954,159 @@ pub fn initials(address: &str) -> String {
     trimmed.chars().take(2).collect::<String>().to_uppercase()
 }
 
-const AVATAR_COLORS: [Color32; 8] = [
-    Color32::from_rgb(86, 101, 214),
-    Color32::from_rgb(36, 137, 128),
-    Color32::from_rgb(176, 105, 58),
-    Color32::from_rgb(140, 91, 196),
-    Color32::from_rgb(181, 72, 106),
-    Color32::from_rgb(55, 122, 184),
-    Color32::from_rgb(111, 134, 62),
-    Color32::from_rgb(164, 90, 60),
-];
-
-pub fn avatar_color(address: &str) -> Color32 {
+fn avatar_slot(address: &str) -> usize {
     let mut hash: u32 = 2_166_136_261;
     for b in address.as_bytes() {
         hash ^= u32::from(*b);
         hash = hash.wrapping_mul(16_777_619);
     }
-    AVATAR_COLORS[(hash as usize) % AVATAR_COLORS.len()]
+    (hash as usize) % 8
 }
 
-pub fn avatar(painter: &egui::Painter, center: Pos2, radius: f32, address: &str) {
-    let color = avatar_color(address);
-    painter.circle_filled(center, radius, color);
+fn avatar_colors(p: &Palette, address: &str) -> AvatarColors {
+    p.avatars[avatar_slot(address)]
+}
+
+pub fn avatar(painter: &egui::Painter, p: &Palette, center: Pos2, radius: f32, address: &str) {
+    let color = avatar_colors(p, address);
+    painter.circle_filled(center, radius, color.bg);
     let label = initials(address);
     let size = if label.chars().count() <= 2 {
         (radius * 0.8).clamp(11.0, 15.0)
     } else {
         (radius * 0.7).clamp(10.0, 13.0)
     };
-    paint_centered_text(painter, center, &label, size, Color32::WHITE);
+    paint_centered_text(painter, center, &label, size, color.fg);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    macro_rules! assert_tokens {
+        ($palette:expr, $($field:ident => $value:expr),+ $(,)?) => {{
+            let p = $palette;
+            $(
+                assert_eq!(p.$field, hex($value), "token {}", stringify!($field));
+            )+
+        }};
+    }
+
     #[test]
-    fn palettes_keep_main_branch_anchors_and_stay_distinct() {
+    fn palettes_match_open_design_solid_tokens() {
         let dark = palette(ThemeChoice::Dark);
-        assert_eq!(dark.bg, Color32::from_rgb(6, 6, 10));
-        assert_eq!(dark.accent, Color32::from_rgb(125, 140, 255));
         let light = palette(ThemeChoice::Light);
-        assert_eq!(light.accent, Color32::from_rgb(64, 92, 238));
         let paper = palette(ThemeChoice::Paper);
-        assert_eq!(paper.bg, Color32::from_rgb(233, 226, 211));
+        assert_tokens!(
+            dark,
+            bg => 0x0B100E,
+            topbar => 0x0E1512,
+            sidebar => 0x101613,
+            surface => 0x16201C,
+            surface_alt => 0x1C2823,
+            surface_hover => 0x22312B,
+            surface_active => 0x293B34,
+            overlay => 0x18241F,
+            input_bg => 0x0D1411,
+            input_border => 0x2A3A33,
+            border => 0x24332D,
+            border_strong => 0x3A5046,
+            titlebar_bg => 0x090D0C,
+            titlebar_text => 0x98AAA1,
+            text => 0xF3EFE4,
+            muted => 0xB4C0B7,
+            faint => 0x8FA096,
+            accent_text => 0x0A1A16,
+            danger_text => 0x2B0F10,
+            accent => 0x8EC5B8,
+            accent_hover => 0xA3D5C9,
+            accent_pressed => 0x73A99D,
+            accent_soft => 0x1F4038,
+            bubble_in => 0x17221D,
+            bubble_out => 0x215C55,
+            bubble_out_text => 0xF4F1E6,
+            bubble_out_muted => 0xB9D3CA,
+            ok => 0x82D0A2,
+            ok_soft => 0x1C352B,
+            warn => 0xE5B56D,
+            warn_soft => 0x3A2F1F,
+            danger => 0xE9968D,
+            danger_soft => 0x3A2523,
+        );
+        assert_tokens!(
+            light,
+            bg => 0xEDF2F0,
+            topbar => 0xE5ECE9,
+            sidebar => 0xE5ECE9,
+            surface => 0xFBFCFA,
+            surface_alt => 0xE9EFEC,
+            surface_hover => 0xD5E2DC,
+            surface_active => 0xC8DBD6,
+            overlay => 0xF8FAF8,
+            input_bg => 0xFFFFFF,
+            input_border => 0xC3D3CD,
+            border => 0xD3DEDA,
+            border_strong => 0xB1C4BD,
+            titlebar_bg => 0xE1EAE7,
+            titlebar_text => 0x3D524C,
+            text => 0x162420,
+            muted => 0x455953,
+            faint => 0x4F665F,
+            accent_text => 0xF7FBF9,
+            danger_text => 0xFFF9F2,
+            accent => 0x0E6764,
+            accent_hover => 0x0A5654,
+            accent_pressed => 0x084846,
+            accent_soft => 0xCBE4DE,
+            bubble_in => 0xFCFDFB,
+            bubble_out => 0x14615D,
+            bubble_out_text => 0xF7F5EB,
+            bubble_out_muted => 0xC4DEDA,
+            ok => 0x1A7652,
+            ok_soft => 0xDDF0E5,
+            warn => 0x945C10,
+            warn_soft => 0xF6EAD3,
+            danger => 0xAE3F4B,
+            danger_soft => 0xF7E2E1,
+        );
+        assert_tokens!(
+            paper,
+            bg => 0xF1ECE2,
+            topbar => 0xEAE3D6,
+            sidebar => 0xEAE3D6,
+            surface => 0xFBF8F1,
+            surface_alt => 0xEDE6D9,
+            surface_hover => 0xE5DCCB,
+            surface_active => 0xD7CBB8,
+            overlay => 0xF8F4EB,
+            input_bg => 0xFEFCF8,
+            input_border => 0xCDBFAB,
+            border => 0xDCD1BF,
+            border_strong => 0xBFB19B,
+            titlebar_bg => 0xE6DED0,
+            titlebar_text => 0x514538,
+            text => 0x271F18,
+            muted => 0x625445,
+            faint => 0x6B5D4D,
+            accent_text => 0xFCF7EB,
+            danger_text => 0xFFF9F0,
+            accent => 0x1D5E55,
+            accent_hover => 0x164D45,
+            accent_pressed => 0x113F39,
+            accent_soft => 0xC9DDCC,
+            bubble_in => 0xFCF9F2,
+            bubble_out => 0x225C50,
+            bubble_out_text => 0xFCF5E8,
+            bubble_out_muted => 0xC8D9CE,
+            ok => 0x2B6B4D,
+            ok_soft => 0xE3EBDD,
+            warn => 0x8C5B12,
+            warn_soft => 0xF3E6CD,
+            danger => 0xA23E45,
+            danger_soft => 0xF4E0DB,
+        );
         assert_ne!(dark.bg, light.bg);
         assert_ne!(light.bg, paper.bg);
-        // Outgoing bubbles carry light text on every theme.
         for p in [dark, light, paper] {
             assert_ne!(p.bubble_out, p.bubble_out_text);
             assert_ne!(p.surface, p.bg);
@@ -905,21 +1134,124 @@ mod tests {
     }
 
     #[test]
-    fn avatar_colors_are_stable_and_bounded() {
-        for address in ["10086", "张三", "", "+1 (555) 010-9999"] {
-            assert_eq!(avatar_color(address), avatar_color(address));
-            assert!(AVATAR_COLORS.contains(&avatar_color(address)));
+    fn avatars_use_eight_same_hue_pairs_per_theme() {
+        let dark = palette(ThemeChoice::Dark);
+        let light = palette(ThemeChoice::Light);
+        let paper = palette(ThemeChoice::Paper);
+        let expected = [
+            (dark, [(0x1A443E, 0x9CD8CC), (0x203D56, 0xA9CBE8), (0x46351F, 0xEFCB92), (0x482B29, 0xF1B6A6), (0x2E4228, 0xBDD6A0), (0x3B2E4A, 0xD5BCE8), (0x42381E, 0xEAD391), (0x2B3D42, 0xBCCED4)]),
+            (light, [(0xC9E8DF, 0x0B5C55), (0xCDE2F3, 0x184B77), (0xF3DDBB, 0x754812), (0xF6D5CD, 0x91392E), (0xDDEAC9, 0x405B1B), (0xE8D6EF, 0x653A7D), (0xF1E4B9, 0x6B5410), (0xD5E3E8, 0x355663)]),
+            (paper, [(0xCBE5D9, 0x145247), (0xD0E1E9, 0x234F68), (0xEFD7B5, 0x6E4414), (0xF1D0C3, 0x893A2D), (0xE0E5C2, 0x4A591B), (0xE8D3DB, 0x6A3B53), (0xEFE0A9, 0x655010), (0xE3D6C4, 0x524638)]),
+        ];
+        for (p, pairs) in expected {
+            for (slot, (bg, fg)) in pairs.into_iter().enumerate() {
+                assert_eq!(p.avatars[slot], AvatarColors { bg: hex(bg), fg: hex(fg) });
+            }
         }
-        assert_ne!(avatar_color("10086"), avatar_color("10010"));
+    }
+
+    #[test]
+    fn avatar_colors_are_stable_and_bounded() {
+        let themes = [palette(ThemeChoice::Dark), palette(ThemeChoice::Light), palette(ThemeChoice::Paper)];
+        for address in ["10086", "张三", "", "+1 (555) 010-9999"] {
+            for p in &themes {
+                assert_eq!(avatar_colors(p, address), avatar_colors(p, address));
+                assert!(p.avatars.contains(&avatar_colors(p, address)));
+            }
+        }
+        assert_ne!(avatar_slot("10086"), avatar_slot("10010"));
+        assert_ne!(themes[0].avatars[0], themes[1].avatars[0]);
+    }
+
+    fn relative_luminance(color: Color32) -> f32 {
+        let channel = |v: u8| {
+            let s = v as f32 / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+    }
+
+    fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+        let (hi, lo) = {
+            let (la, lb) = (relative_luminance(a), relative_luminance(b));
+            if la >= lb { (la, lb) } else { (lb, la) }
+        };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn semantic_pairs_keep_readable_contrast_in_every_theme() {
+        for theme in ThemeChoice::ALL {
+            let p = palette(theme);
+            let pairs: &[(&str, Color32, Color32)] = &[
+                ("text/bg", p.text, p.bg),
+                ("text/surface", p.text, p.surface),
+                ("text/sidebar", p.text, p.sidebar),
+                ("text/topbar", p.text, p.topbar),
+                ("text/surface_alt", p.text, p.surface_alt),
+                ("text/bubble_in", p.text, p.bubble_in),
+                ("muted/bg", p.muted, p.bg),
+                ("muted/surface", p.muted, p.surface),
+                ("muted/sidebar", p.muted, p.sidebar),
+                ("muted/topbar", p.muted, p.topbar),
+                ("muted/surface_alt", p.muted, p.surface_alt),
+                ("muted/surface_hover", p.muted, p.surface_hover),
+                ("muted/surface_active", p.muted, p.surface_active),
+                ("faint/bg", p.faint, p.bg),
+                ("faint/surface", p.faint, p.surface),
+                ("faint/bubble_in", p.faint, p.bubble_in),
+                ("faint/topbar", p.faint, p.topbar),
+                ("accent/bg", p.accent, p.bg),
+                ("accent/surface", p.accent, p.surface),
+                ("accent/sidebar", p.accent, p.sidebar),
+                ("accent/surface_alt", p.accent, p.surface_alt),
+                ("accent/accent_soft", p.accent, p.accent_soft),
+                ("accent_text/accent", p.accent_text, p.accent),
+                ("accent_text/accent_hover", p.accent_text, p.accent_hover),
+                ("accent_text/accent_pressed", p.accent_text, p.accent_pressed),
+                ("ok/ok_soft", p.ok, p.ok_soft),
+                ("ok/surface", p.ok, p.surface),
+                ("warn/warn_soft", p.warn, p.warn_soft),
+                ("warn/surface", p.warn, p.surface),
+                ("danger/danger_soft", p.danger, p.danger_soft),
+                ("danger/surface", p.danger, p.surface),
+                ("danger_text/danger", p.danger_text, p.danger),
+                ("bubble_out_text/bubble_out", p.bubble_out_text, p.bubble_out),
+                ("bubble_out_muted/bubble_out", p.bubble_out_muted, p.bubble_out),
+                ("titlebar_text/titlebar_bg", p.titlebar_text, p.titlebar_bg),
+            ];
+            for &(name, fg, bg) in pairs {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(ratio >= 4.5, "{theme:?} {name}: {ratio:.2}");
+            }
+            for avatar in p.avatars {
+                let ratio = contrast_ratio(avatar.fg, avatar.bg);
+                assert!(ratio >= 4.5, "{:?} avatar: {ratio:.2}", theme);
+            }
+        }
     }
 
     #[test]
     fn text_width_is_positive_for_all_scripts() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
             assert!(text_width(ui, "Settings", 13.0) > 0.0);
             assert!(text_width(ui, "设置", 13.0) > 0.0);
             assert!(pill_width(ui, "主题", true) >= 48.0);
         });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn light_highlight_states_stay_distinct_from_normal_surfaces() {
+        let p = palette(ThemeChoice::Light);
+        assert_ne!(p.surface_hover, p.surface_alt);
+        assert_ne!(p.surface_active, p.surface_hover);
+        assert!(relative_luminance(p.surface_hover) < relative_luminance(p.surface_alt));
+        assert!(relative_luminance(p.surface_active) < relative_luminance(p.surface_hover));
     }
 }

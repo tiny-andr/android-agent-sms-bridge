@@ -29,6 +29,13 @@ fn ja_map() -> &'static HashMap<&'static str, &'static str> {
     MAP.get_or_init(|| table::JA.iter().copied().collect())
 }
 
+/// True when both dictionaries carry `key`. Tests use it to assert that a new
+/// UI string reached the generated tables without switching the global
+/// language, which other tests may be reading at the same time.
+pub fn has_key(key: &str) -> bool {
+    en_map().contains_key(key) && ja_map().contains_key(key)
+}
+
 /// `zh*` → zh, `ja*` → ja, anything else → "" (i18n.js `normalize`).
 pub fn normalize(value: &str) -> &'static str {
     let v = value.to_lowercase();
@@ -203,6 +210,7 @@ mod tests {
         let _guard = test_guard();
         set_lang("zh");
         assert_eq!(t("设备", &[]), "设备");
+        assert_eq!(t("设备管理", &[]), "设备管理");
         assert_eq!(t("已配对手机 · {n}", &[("n", "2")]), "已配对手机 · 2");
     }
 
@@ -211,8 +219,10 @@ mod tests {
         let _guard = test_guard();
         set_lang("en");
         assert_eq!(t("设备", &[]), "Devices");
+        assert_eq!(t("设备管理", &[]), "Device management");
         set_lang("ja");
         assert_eq!(t("设备", &[]), "端末");
+        assert_eq!(t("设备管理", &[]), "端末管理");
         set_lang("en");
     }
 

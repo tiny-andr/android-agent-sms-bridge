@@ -7,12 +7,99 @@
 
 use std::collections::HashMap;
 
+use chrono::{DateTime, Duration as ChronoDuration, Local, TimeZone};
 use serde_json::{json, Value};
 
 use crate::core::store::{MessageRow, Store};
 
 /// Upper bound on one message page: the UI only ever renders a screenful.
 pub const MAX_PAGE_LIMIT: usize = 200;
+
+/// Date window offered in the conversation list toolbar. Bounds are local
+/// calendar days; [`DateRange::default`] is [`DateRange::All`] so the query
+/// API stays neutral, while the app reads its persisted setting with a
+/// "today" fallback through [`DateRange::from_setting`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DateRange {
+    #[default]
+    All,
+    Today,
+    ThreeDays,
+    SevenDays,
+    ThirtyDays,
+}
+
+impl DateRange {
+    /// Dropdown order: broadest first, then the narrower defaults.
+    pub const OPTIONS: [DateRange; 5] = [
+        DateRange::All,
+        DateRange::Today,
+        DateRange::ThreeDays,
+        DateRange::SevenDays,
+        DateRange::ThirtyDays,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            DateRange::All => "all",
+            DateRange::Today => "today",
+            DateRange::ThreeDays => "3d",
+            DateRange::SevenDays => "7d",
+            DateRange::ThirtyDays => "30d",
+        }
+    }
+
+    /// Chinese dictionary key and visible label in the default language.
+    pub fn label(self) -> &'static str {
+        match self {
+            DateRange::All => "全部日期",
+            DateRange::Today => "当天",
+            DateRange::ThreeDays => "三天内",
+            DateRange::SevenDays => "一周内",
+            DateRange::ThirtyDays => "一个月内",
+        }
+    }
+
+    /// Reads `settings.dateRange`. Missing, unknown or malformed values fall
+    /// back to "today"; an explicit "all" stays "all" on every later launch.
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "all" => DateRange::All,
+            "today" => DateRange::Today,
+            "3d" => DateRange::ThreeDays,
+            "7d" => DateRange::SevenDays,
+            "30d" => DateRange::ThirtyDays,
+            _ => DateRange::Today,
+        }
+    }
+
+    /// Inclusive lower / exclusive upper bounds in Unix milliseconds.
+    /// `None` on both sides means every date is allowed.
+    pub fn bounds_ms(self, now: DateTime<Local>) -> (Option<i64>, Option<i64>) {
+        let days_back: i64 = match self {
+            DateRange::All => return (None, None),
+            DateRange::Today => 0,
+            DateRange::ThreeDays => 2,
+            DateRange::SevenDays => 6,
+            DateRange::ThirtyDays => 29,
+        };
+        let today = now.date_naive();
+        let start_day = today - ChronoDuration::days(days_back);
+        let end_day = today + ChronoDuration::days(1);
+        (Some(local_midnight_ms(start_day)), Some(local_midnight_ms(end_day)))
+    }
+}
+
+fn local_midnight_ms(date: chrono::NaiveDate) -> i64 {
+    let naive = date
+        .and_hms_opt(0, 0, 0)
+        .expect("midnight always exists on a valid date");
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|value| value.timestamp_millis())
+        .unwrap_or_else(|| naive.and_utc().timestamp_millis())
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewMode {
@@ -49,6 +136,8 @@ pub struct ViewFilter {
     pub sim: Option<String>,
     /// Conversation drill-down: only rows for this address.
     pub address: Option<String>,
+    /// Local calendar-day window shared by counts, conversations and pages.
+    pub date_range: DateRange,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -109,6 +198,14 @@ fn date_of(message: &MessageRow) -> i64 {
     message.date
 }
 
+/// Newest first: later date first, and equal timestamps break by the larger
+/// message id first so every paged view shares one total order.
+fn newer_first(a: &MessageRow, b: &MessageRow) -> std::cmp::Ordering {
+    date_of(b)
+        .cmp(&date_of(a))
+        .then_with(|| b.id.cmp(&a.id))
+}
+
 fn sim_digits(number: &str) -> String {
     let digits: String = number.chars().filter(|c| c.is_ascii_digit()).collect();
     if let Some(rest) = digits.strip_prefix("86") {
@@ -135,7 +232,32 @@ pub fn is_unread(message: &MessageRow) -> bool {
     message.kind.as_ref() == "inbox" && !message.read && !message.seen
 }
 
-fn in_scope(phone_id: &str, message: &MessageRow, filter: &ViewFilter) -> bool {
+/// Resolved local-day window for one query call. Resolving once per call keeps
+/// a scan consistent even if the clock crosses midnight halfway through it.
+#[derive(Clone, Copy, Debug)]
+struct DateBounds {
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+}
+
+impl DateBounds {
+    fn for_filter(filter: &ViewFilter) -> Self {
+        let (start_ms, end_ms) = filter.date_range.bounds_ms(Local::now());
+        Self { start_ms, end_ms }
+    }
+
+    fn contains(&self, date_ms: i64) -> bool {
+        self.start_ms.is_none_or(|start| date_ms >= start)
+            && self.end_ms.is_none_or(|end| date_ms < end)
+    }
+}
+
+fn in_scope(
+    phone_id: &str,
+    message: &MessageRow,
+    filter: &ViewFilter,
+    bounds: DateBounds,
+) -> bool {
     if text(message, "type") == "draft" {
         return false;
     }
@@ -149,11 +271,16 @@ fn in_scope(phone_id: &str, message: &MessageRow, filter: &ViewFilter) -> bool {
             return false;
         }
     }
-    true
+    bounds.contains(date_of(message))
 }
 
-pub fn message_matches(phone_id: &str, message: &MessageRow, filter: &ViewFilter) -> bool {
-    if !in_scope(phone_id, message, filter) {
+fn message_matches_at(
+    phone_id: &str,
+    message: &MessageRow,
+    filter: &ViewFilter,
+    bounds: DateBounds,
+) -> bool {
+    if !in_scope(phone_id, message, filter, bounds) {
         return false;
     }
     match filter.mode {
@@ -178,6 +305,10 @@ pub fn message_matches(phone_id: &str, message: &MessageRow, filter: &ViewFilter
     true
 }
 
+pub fn message_matches(phone_id: &str, message: &MessageRow, filter: &ViewFilter) -> bool {
+    message_matches_at(phone_id, message, filter, DateBounds::for_filter(filter))
+}
+
 fn row_with_phone(phone_id: &str, message: &MessageRow) -> Value {
     let mut row = message.to_value();
     if let Some(obj) = row.as_object_mut() {
@@ -193,13 +324,14 @@ pub fn query_page(
     limit: usize,
 ) -> MessagePage {
     let limit = limit.min(MAX_PAGE_LIMIT);
+    let bounds = DateBounds::for_filter(filter);
     let mut hits: Vec<(&str, &MessageRow)> = Vec::new();
-    store.for_each_message(|phone_id, message| {
-        if message_matches(phone_id, message, filter) {
+    store.for_each_message_ref(|phone_id, message| {
+        if message_matches_at(phone_id, message, filter, bounds) {
             hits.push((phone_id, message));
         }
     });
-    hits.sort_by(|a, b| date_of(b.1).cmp(&date_of(a.1)));
+    hits.sort_by(|a, b| newer_first(a.1, b.1));
     let total = hits.len();
     let rows = if offset >= total || limit == 0 {
         Vec::new()
@@ -212,11 +344,45 @@ pub fn query_page(
     MessagePage { total, rows }
 }
 
-/// Sidebar badge numbers: current phone+SIM scope, ignoring search and mode.
+/// Visits a page of matching messages without building JSON rows.
+///
+/// `offset` counts from the newest message at the top, exactly like
+/// [`query_page`]. Rows are visited in display order (newest first) and the
+/// visitor receives each row's zero-based display index plus the typed row,
+/// which keeps a 20,000 message pre-measure pass free of the JSON
+/// allocations that `query_page` would need. Returns the total row count.
+pub fn visit_message_page(
+    store: &Store,
+    filter: &ViewFilter,
+    offset: usize,
+    limit: usize,
+    mut visit: impl FnMut(usize, &MessageRow),
+) -> usize {
+    let bounds = DateBounds::for_filter(filter);
+    let mut hits: Vec<&MessageRow> = Vec::new();
+    store.for_each_message_ref(|phone_id, message| {
+        if message_matches_at(phone_id, message, filter, bounds) {
+            hits.push(message);
+        }
+    });
+    hits.sort_by(|a, b| newer_first(a, b));
+    let total = hits.len();
+    if offset < total && limit > 0 {
+        let end = (offset + limit).min(total);
+        for (position, message) in hits[offset..end].iter().enumerate() {
+            visit(offset + position, message);
+        }
+    }
+    total
+}
+
+/// Sidebar badge numbers: current phone+SIM+date scope, ignoring search and
+/// mode.
 pub fn view_counts(store: &Store, filter: &ViewFilter) -> ViewCounts {
+    let bounds = DateBounds::for_filter(filter);
     let mut counts = ViewCounts::default();
     store.for_each_message(|phone_id, message| {
-        if !in_scope(phone_id, message, filter) {
+        if !in_scope(phone_id, message, filter, bounds) {
             return;
         }
         counts.all += 1;
@@ -240,9 +406,10 @@ pub fn conversation_page(
     limit: usize,
 ) -> ConversationPage {
     let limit = limit.min(MAX_PAGE_LIMIT);
+    let bounds = DateBounds::for_filter(filter);
     let mut map: HashMap<String, ConversationSummary> = HashMap::new();
     store.for_each_message(|phone_id, message| {
-        if !message_matches(phone_id, message, filter) {
+        if !message_matches_at(phone_id, message, filter, bounds) {
             return;
         }
         let address = match text(message, "address") {
@@ -283,9 +450,11 @@ pub fn conversation_page(
     ConversationPage { total, rows }
 }
 
-/// Distinct SIM filters for the current phone scope. Counts follow the active
-/// mode, like the old `simOptions()`.
+/// Distinct SIM filters for the current phone scope. Every card seen in that
+/// scope stays listed even when the active date window or mode gives it a
+/// zero count: hiding a slot would look like the phone lost the card.
 pub fn sim_options(store: &Store, filter: &ViewFilter) -> Vec<SimOption> {
+    let bounds = DateBounds::for_filter(filter);
     let mut map: HashMap<String, SimOption> = HashMap::new();
     store.for_each_message(|phone_id, message| {
         if let Some(wanted) = filter.phone_id.as_deref() {
@@ -316,7 +485,7 @@ pub fn sim_options(store: &Store, filter: &ViewFilter) -> Vec<SimOption> {
             ViewMode::Sent => text(message, "type") == "sent",
             ViewMode::Unread => is_unread(message),
         };
-        if mode_ok {
+        if mode_ok && bounds.contains(date_of(message)) {
             entry.count += 1;
         }
     });

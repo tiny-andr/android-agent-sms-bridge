@@ -3,8 +3,13 @@
 
 #[cfg(windows)]
 mod imp {
+    use std::ffi::c_void;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+    };
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
@@ -74,8 +79,73 @@ mod imp {
         }
     }
 
+    /// Whether this process was launched by the boot registration rather than
+    /// by a person opening the executable. `--hidden` is the legacy spelling.
     pub fn start_hidden_from_args<I: IntoIterator<Item = String>>(args: I) -> bool {
-        args.into_iter().any(|arg| arg == "--hidden")
+        args.into_iter()
+            .any(|arg| arg == "--autostart" || arg == "--hidden")
+    }
+
+    /// Only an automatic launch may start in the tray, and only while the
+    /// "minimize on startup" preference is enabled. A manual double-click must
+    /// always show the window, regardless of that saved preference.
+    pub fn should_start_hidden<I: IntoIterator<Item = String>>(args: I, pref: bool) -> bool {
+        pref && start_hidden_from_args(args)
+    }
+
+    /// DWM expects a `COLORREF`: `0x00BBGGRR`, not the RGB order used by the
+    /// palette tokens.
+    pub fn colorref([r, g, b]: [u8; 3]) -> u32 {
+        r as u32 | ((g as u32) << 8) | ((b as u32) << 16)
+    }
+
+    /// Paints the native caption bar with the active solid theme. Returns
+    /// `false` only while the main window cannot be found; older Windows
+    /// builds may ignore individual DWM attributes, which is harmless.
+    pub fn apply_titlebar_colors(
+        dark: bool,
+        background: [u8; 3],
+        foreground: [u8; 3],
+        border: [u8; 3],
+    ) -> bool {
+        let title = wide(MAIN_WINDOW_TITLE);
+        let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) }) else {
+            return false;
+        };
+        let dark_mode = u32::from(dark);
+        let caption = colorref(background);
+        let text = colorref(foreground);
+        let edge = colorref(border);
+        let size = std::mem::size_of::<u32>() as u32;
+        unsafe {
+            // Set the mode before the colours: changing it can otherwise reset
+            // the caption colour on some Windows 11 builds.
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark_mode as *const u32 as *const c_void,
+                size,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CAPTION_COLOR,
+                &caption as *const u32 as *const c_void,
+                size,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TEXT_COLOR,
+                &text as *const u32 as *const c_void,
+                size,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &edge as *const u32 as *const c_void,
+                size,
+            );
+        }
+        true
     }
 
     #[cfg(test)]
@@ -84,14 +154,32 @@ mod imp {
 
         #[test]
         fn hidden_flag_is_recognised() {
-            let args = vec!["app.exe".to_string(), "--hidden".to_string()];
-            assert!(start_hidden_from_args(args));
-            assert!(!start_hidden_from_args(vec!["app.exe".to_string()]));
+            let arg = |value: &str| value.to_string();
+            assert!(start_hidden_from_args(vec![arg("app.exe"), arg("--autostart")]));
+            assert!(start_hidden_from_args(vec![arg("app.exe"), arg("--hidden")]));
+            assert!(!start_hidden_from_args(vec![arg("app.exe")]));
+            assert!(!should_start_hidden(vec![arg("app.exe")], true));
+            assert!(should_start_hidden(
+                vec![arg("app.exe"), arg("--autostart")],
+                true
+            ));
+            assert!(!should_start_hidden(
+                vec![arg("app.exe"), arg("--autostart")],
+                false
+            ));
         }
 
         #[test]
         fn single_instance_name_is_stable() {
             assert_eq!(SINGLE_INSTANCE_NAME, "Local\\WindowsSmsBridge.Native.SingleInstance");
+        }
+
+        #[test]
+        fn colorref_uses_blue_green_red_byte_order() {
+            assert_eq!(colorref([0x12, 0x34, 0x56]), 0x0056_3412);
+            assert_eq!(colorref([0x0B, 0x10, 0x0E]), 0x000E_100B);
+            assert_eq!(colorref([0, 0, 0]), 0);
+            assert_eq!(colorref([255, 255, 255]), 0x00FF_FFFF);
         }
     }
 }

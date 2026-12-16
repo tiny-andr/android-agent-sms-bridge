@@ -631,6 +631,12 @@ impl Store {
             }
         }
     }
+
+    /// Walks every typed row without taking a reference so callers can keep
+    /// row references while filtering. Never clones stored messages.
+    pub fn for_each_message_ref<'a>(&'a self, visit: impl FnMut(&'a str, &'a MessageRow)) {
+        self.for_each_message(visit);
+    }
 }
 
 fn message_id(v: &Value) -> Option<i64> {

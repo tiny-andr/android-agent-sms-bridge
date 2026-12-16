@@ -10,6 +10,48 @@ use eframe::egui::{
 
 const SIDEBAR_ROW_HEIGHT: f32 = 38.0;
 const SIDEBAR_ROW_HEIGHT_COMPACT: f32 = 40.0;
+const SIDEBAR_WIDTH_MIN: f32 = 200.0;
+const SIDEBAR_WIDTH_MAX: f32 = 340.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SidebarSizing {
+    resizable: bool,
+    width: f32,
+    min: f32,
+    max: f32,
+}
+
+fn sidebar_sizing(compact: bool) -> SidebarSizing {
+    if compact {
+        // The icon-only rail has a fixed width; it is not a resize handle.
+        let width = design::sidebar_width(true);
+        SidebarSizing {
+            resizable: false,
+            width,
+            min: width,
+            max: width,
+        }
+    } else {
+        SidebarSizing {
+            resizable: true,
+            width: design::sidebar_width(false),
+            min: SIDEBAR_WIDTH_MIN,
+            max: SIDEBAR_WIDTH_MAX,
+        }
+    }
+}
+
+fn sidebar_panel(compact: bool) -> egui::Panel {
+    let sizing = sidebar_sizing(compact);
+    let panel = egui::Panel::left("native-sidebar").resizable(sizing.resizable);
+    if compact {
+        panel.exact_size(sizing.width)
+    } else {
+        panel
+            .default_size(sizing.width)
+            .size_range(sizing.min..=sizing.max)
+    }
+}
 
 impl NativeApp {
     pub(super) fn header(&mut self, ui: &mut Ui, action: &mut Option<UiAction>) {
@@ -96,15 +138,9 @@ impl NativeApp {
                             *action = Some(UiAction::OpenAddPhone);
                         }
                         let sync_tip = tr("立即同步全部");
-                        let refresh_tip = tl("刷新", "Refresh", "更新");
                         if compact {
                             if design::icon_button(ui, &p, Icon::Sync, &sync_tip, false).clicked() {
                                 *action = Some(UiAction::SyncAll);
-                            }
-                            if design::icon_button(ui, &p, Icon::Refresh, &refresh_tip, false)
-                                .clicked()
-                            {
-                                *action = Some(UiAction::Reload);
                             }
                             let palette_tip = tr("外观主题");
                             let response = design::icon_button(
@@ -129,11 +165,6 @@ impl NativeApp {
                             .clicked()
                             {
                                 *action = Some(UiAction::SyncAll);
-                            }
-                            if design::icon_button(ui, &p, Icon::Refresh, &refresh_tip, false)
-                                .clicked()
-                            {
-                                *action = Some(UiAction::Reload);
                             }
                             let appearance_label =
                                 tl("外观", "Appearance", "外観");
@@ -187,9 +218,7 @@ impl NativeApp {
         let phones = phone_entries(&self.snapshot);
         let footer_height = sidebar_footer_height(compact, self.last_error.is_some());
 
-        let panel = egui::Panel::left("native-sidebar")
-            .exact_size(design::sidebar_width(compact))
-            .frame(
+        let panel = sidebar_panel(compact).frame(
                 egui::Frame::new()
                     .fill(p.sidebar)
                     .inner_margin(egui::Margin::symmetric(if compact { 8 } else { 12 }, 10)),
@@ -293,8 +322,7 @@ impl NativeApp {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (icon, label, nav_action) in [
                     (Icon::Settings, tr("设置"), UiAction::OpenSettings),
-                    (Icon::Devices, tr("设备"), UiAction::OpenDevices),
-                    (Icon::Info, tr("关于"), UiAction::OpenAbout),
+                    (Icon::Devices, tr("设备管理"), UiAction::OpenDevices),
                 ] {
                     if sidebar_row(ui, &p, icon, &label, None, false, compact, &label) {
                         *action = Some(nav_action);
@@ -364,15 +392,29 @@ impl NativeApp {
     ) {
         let p = self.theme.palette();
         let available = ui.available_width();
+        let selected_range = self.filter.date_range;
+        let range_open = self.date_range_open;
+        let range_width = date_range_button_width(ui);
         let meta = conversation_counts(
+            selected_range,
             self.conversation_total,
             self.counts.for_mode(self.filter.mode),
         );
         let meta_width = design::text_width(ui, &meta, 12.0);
-        let show_meta = available >= 520.0;
-        let search_width =
-            (available - 40.0 - if show_meta { meta_width + 16.0 } else { 0.0 })
-                .clamp(180.0, 420.0);
+        let range_gap = 10.0;
+        // Keep room for the search floor, the date selector and the summary;
+        // drop the summary first on a narrow shell, never the controls.
+        let meta_block = 20.0 + meta_width + 8.0;
+        let show_meta = available
+            >= 20.0 + 180.0 + range_gap + range_width + meta_block;
+        let search_width = (available
+            - 20.0
+            - range_gap
+            - range_width
+            - if show_meta { meta_block } else { 0.0 })
+            .clamp(180.0, 420.0);
+        let mut toggle_date_range = false;
+        let mut date_anchor = None;
 
         let bar = ui.allocate_ui_with_layout(
             Vec2::new(available, 64.0),
@@ -386,6 +428,12 @@ impl NativeApp {
                 }
                 if cleared {
                     *action = Some(UiAction::SetQuery(String::new()));
+                }
+                ui.add_space(range_gap);
+                let picker = date_range_button(ui, &p, selected_range, range_open, range_width);
+                date_anchor = Some(picker.rect);
+                if picker.clicked() {
+                    toggle_date_range = true;
                 }
                 if show_meta {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -405,8 +453,31 @@ impl NativeApp {
             ],
             Stroke::new(1.0, p.border),
         );
+        if toggle_date_range {
+            self.date_range_open = !self.date_range_open;
+        }
+        if self.date_range_open {
+            if let Some(anchor) = date_anchor {
+                if date_range_popover(ui.ctx(), anchor, &p, selected_range, action) {
+                    self.date_range_open = false;
+                }
+            }
+        }
 
         if self.conversation_total == 0 {
+            if self.filter.date_range != DateRange::All {
+                let mut wider = self.filter.clone();
+                wider.date_range = DateRange::All;
+                if self.controller.query_page(&wider, 0, 0).total > 0 {
+                    self.scroll_top = false;
+                    if let Some(chosen) =
+                        paint_date_range_empty(ui, &p, self.filter.date_range)
+                    {
+                        *action = Some(chosen);
+                    }
+                    return;
+                }
+            }
             paint_empty_state(ui, &p, Icon::Inbox, &tr("没有匹配的短信"));
             return;
         }
@@ -481,8 +552,10 @@ impl NativeApp {
                 }
                 let (avatar_rect, _) =
                     ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
-                design::avatar(ui.painter(), avatar_rect.center(), 19.0, address);
-                let remaining = (ui.available_width() - 18.0).max(80.0);
+            design::avatar(ui.painter(), &p, avatar_rect.center(), 19.0, address);
+                let hint = tr("右键可复制短信");
+                let hint_width = design::text_width(ui, &hint, 11.5);
+                let remaining = (ui.available_width() - 18.0 - hint_width - 16.0).max(80.0);
                 let (info, _) =
                     ui.allocate_exact_size(Vec2::new(remaining, 46.0), Sense::hover());
                 design::paint_text(
@@ -509,6 +582,12 @@ impl NativeApp {
                     p.muted,
                     Align::Min,
                 );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(18.0);
+                    ui.add(egui::Label::new(
+                        RichText::new(&hint).size(11.5).color(p.faint),
+                    ));
+                });
             },
         );
         let bar_rect = bar.response.rect;
@@ -521,6 +600,7 @@ impl NativeApp {
         );
 
         if self.detail_total == 0 {
+            self.scroll_top = false;
             paint_empty_state(ui, &p, Icon::Inbox, &tr("没有匹配的短信"));
             return;
         }
@@ -528,38 +608,121 @@ impl NativeApp {
         let controller = self.controller.clone();
         let filter = self.filter.clone();
         let total = self.detail_total;
-        let scroll = egui::ScrollArea::vertical()
+        let mut layout = std::mem::take(&mut self.message_layout);
+        let reset_thread = layout.begin(message_filter_signature(&filter), total);
+        if reset_thread {
+            ui.memory_mut(|memory| memory.surrender_focus(ui.id()));
+        }
+        let mut pending: Option<UiAction> = None;
+        let mut scroll = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height())
-            .id_salt("native-message-detail")
-            .stick_to_bottom(true);
-        scroll.show_rows(ui, MESSAGE_ROW_HEIGHT, total, |ui, range| {
-            // query_page is newest-first; render the thread oldest-first like the
-            // old Electron client, opening at the bottom (newest message).
-            // One extra row gives the day-boundary check its previous message.
-            let page = controller.query_page(&filter, total - range.end, range.len() + 1);
-            let mut rows: Vec<&Value> = page.rows.iter().rev().collect();
+            .id_salt("native-message-detail");
+        if self.scroll_top {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        scroll.show_viewport(ui, |ui, viewport| {
+            let row_width = ui.available_width();
+            layout.retarget_width(message_width_key(row_width));
+            let painter = ui.painter().clone();
+            layout.fill(
+                &controller,
+                &filter,
+                &painter,
+                &p,
+                row_width,
+                MESSAGE_MEASURE_CHUNK,
+            );
+
+            let (start, end, start_y) = layout.visible_range(viewport.min.y, viewport.max.y);
+            ui.set_height(layout.total_height());
+            if end <= start {
+                return;
+            }
+
+            // Newest messages sit at the top, matching the conversation list
+            // and `query_page`. One extra newer row gives the day-boundary
+            // check its previous message.
+            let page_offset = start.saturating_sub(1);
+            let page = controller.query_page(&filter, page_offset, end - page_offset);
+            let mut rows: Vec<&Value> = page.rows.iter().collect();
             let mut previous_day = None;
-            if range.start > 0 && rows.len() > range.len() {
-                if let Some(older) = rows.first() {
+            if start > 0 && !rows.is_empty() {
+                if let Some(newer) = rows.first() {
                     previous_day = Some(day_key(
-                        older.get("date").and_then(Value::as_i64).unwrap_or(0),
+                        newer.get("date").and_then(Value::as_i64).unwrap_or(0),
                     ));
                 }
                 rows.remove(0);
             }
-            for row in rows {
+
+            struct Placed<'a> {
+                index: usize,
+                row: &'a Value,
+                date: i64,
+                show_day: bool,
+                height: f32,
+                outgoing: bool,
+                geometry: MessageRowGeometry,
+            }
+            let mut placed: Vec<Placed<'_>> = Vec::with_capacity(rows.len());
+            for (offset, row) in rows.iter().enumerate().take(end - start) {
+                let row: &Value = row;
                 let date = row.get("date").and_then(Value::as_i64).unwrap_or(0);
                 let today = day_key(date);
                 let show_day = previous_day != Some(today);
-                let (rect, _) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), MESSAGE_ROW_HEIGHT),
-                    Sense::hover(),
+                let outgoing = row.get("type").and_then(Value::as_str) == Some("sent");
+                let body_text = message_body_text(
+                    row.get("body").and_then(Value::as_str).unwrap_or(""),
                 );
-                paint_message_row(ui.painter(), &p, rect, row, date, show_day);
+                let geometry = message_row_geometry(&painter, &p, row_width, &body_text, outgoing, date);
+                let height = geometry.row_height(show_day);
+                layout.set_height(start + offset, height);
+                placed.push(Placed {
+                    index: start + offset,
+                    row,
+                    date,
+                    show_day,
+                    height,
+                    outgoing,
+                    geometry,
+                });
                 previous_day = Some(today);
             }
+
+            let top = ui.max_rect().top() + start_y;
+            let bottom = top + placed.iter().map(|item| item.height).sum::<f32>();
+            let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=bottom);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |viewport_ui| {
+                viewport_ui.skip_ahead_auto_ids(start);
+                for item in &placed {
+                    let (row_rect, response) = viewport_ui.allocate_exact_size(
+                        Vec2::new(row_width, item.height),
+                        Sense::hover(),
+                    );
+                    let bubble = paint_message_row(
+                        viewport_ui.painter(),
+                        &p,
+                        row_rect,
+                        &item.geometry,
+                        item.outgoing,
+                        item.date,
+                        item.show_day,
+                    );
+                    let selection = message_body_selection(
+                        viewport_ui, bubble, item.index, &item.geometry, &p,
+                        item.outgoing, item.row, &response, address,
+                    );
+                    if let Some(chosen) = selection.action {
+                        pending = Some(chosen);
+                    }
+                }
+            });
         });
+        if pending.is_some() && action.is_none() {
+            *action = pending;
+        }
+        self.message_layout = layout;
         self.scroll_top = false;
     }
 
@@ -619,6 +782,13 @@ impl NativeApp {
             .unwrap_or("")
             .to_string();
         let confirm_clear = self.confirm_clear;
+        let version = self
+            .snapshot
+            .pointer("/app/version")
+            .and_then(Value::as_str)
+            .unwrap_or(env!("CARGO_PKG_VERSION"))
+            .to_string();
+        let update = self.snapshot["app"]["update"].clone();
 
         subpage_scroll(ui, &p, 920.0, |ui| {
             // Appearance: theme and display scale.
@@ -906,11 +1076,160 @@ impl NativeApp {
                         });
                 }
             });
+
+            ui.add_space(14.0);
+            // About: the app identity card used to live on its own page.
+            design::card_frame(&p, 22).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                design::section_header(ui, &p, Icon::Info, &tr("关于"));
+                ui.add_space(12.0);
+                let row_width = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    Vec2::new(row_width, 58.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
+                        ui.painter().rect_filled(icon_rect, 14.0, p.accent);
+                        design::paint_icon(
+                            ui.painter(),
+                            Rect::from_center_size(icon_rect.center(), Vec2::splat(26.0)),
+                            Icon::Message,
+                            p.accent_text,
+                            1.7,
+                        );
+                        let remaining = (ui.available_width() - 18.0).max(80.0);
+                        let (info, _) = ui.allocate_exact_size(
+                            Vec2::new(remaining, 52.0),
+                            Sense::hover(),
+                        );
+                        design::paint_text(
+                            ui.painter(),
+                            Rect::from_min_max(
+                                Pos2::new(info.left(), info.top() + 2.0),
+                                Pos2::new(info.right(), info.top() + 26.0),
+                            ),
+                            WINDOW_TITLE,
+                            19.0,
+                            p.text,
+                            Align::Min,
+                        );
+                        let label = format!("v{version}");
+                        let chip_width = design::text_width(ui, &label, 11.0) + 18.0;
+                        let chip = Rect::from_min_size(
+                            Pos2::new(info.left(), info.top() + 31.0),
+                            Vec2::new(chip_width, 20.0),
+                        );
+                        ui.painter().rect_filled(chip, 6.0, p.surface_alt);
+                        design::paint_centered_text(
+                            ui.painter(),
+                            chip.center(),
+                            &label,
+                            11.0,
+                            p.muted,
+                        );
+                    },
+                );
+                ui.add_space(14.0);
+                design::wrapped_label(
+                    ui,
+                    &p,
+                    &tl(
+                        "Windows SMS Bridge 是 Android SMS Bridge 的原生 Windows 客户端。",
+                        "Windows SMS Bridge is the native Windows client for Android SMS Bridge.",
+                        "Windows SMS Bridge は Android SMS Bridge のネイティブ Windows クライアントです。",
+                    ),
+                    13.2,
+                    p.text,
+                );
+                ui.add_space(6.0);
+                design::wrapped_label(
+                    ui,
+                    &p,
+                    &tl(
+                        "短信在本机处理，数据目录位于 %APPDATA%\\Windows SMS Bridge。",
+                        "Messages are processed locally. The data folder is %APPDATA%\\Windows SMS Bridge.",
+                        "メッセージはこの PC 上で処理されます。データフォルダーは %APPDATA%\\Windows SMS Bridge です。",
+                    ),
+                    12.5,
+                    p.muted,
+                );
+            });
+
+            ui.add_space(14.0);
+            design::card_frame(&p, 18).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                design::section_header(
+                    ui,
+                    &p,
+                    Icon::Refresh,
+                    &tl("检查更新", "Check for updates", "アップデートを確認"),
+                );
+                ui.add_space(12.0);
+                let checking = update["checking"].as_bool().unwrap_or(false);
+                if checking {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.add(egui::Spinner::new().size(14.0).color(p.accent));
+                        ui.add(egui::Label::new(
+                            RichText::new(tl(
+                                "正在检查更新…",
+                                "Checking for updates…",
+                                "アップデートを確認中…",
+                            ))
+                            .size(13.0)
+                            .color(p.muted),
+                        ));
+                    });
+                } else if design::button_with_icon(
+                    ui,
+                    &p,
+                    Icon::Refresh,
+                    &tl("检查更新", "Check for updates", "アップデートを確認"),
+                    ButtonKind::Secondary,
+                )
+                .clicked()
+                {
+                    *action = Some(UiAction::CheckUpdate);
+                }
+
+                if update["available"].as_bool().unwrap_or(false) {
+                    ui.add_space(12.0);
+                    design::divider(ui, &p);
+                    let v = update["version"].as_str().unwrap_or("").to_string();
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(
+                        RichText::new(i18n::t("发现新版本 {v}", &[("v", &v)]))
+                            .size(14.0)
+                            .color(p.text),
+                    ));
+                    if let Some(notes) = update["notes"].as_str() {
+                        if !notes.is_empty() {
+                            ui.add_space(6.0);
+                            design::wrapped_label(ui, &p, notes, 12.5, p.muted);
+                        }
+                    }
+                    ui.add_space(10.0);
+                    let apply_label = i18n::t("更新到 {v}", &[("v", &v)]);
+                    if design::button_with_icon(
+                        ui,
+                        &p,
+                        Icon::Check,
+                        &apply_label,
+                        ButtonKind::Primary,
+                    )
+                    .clicked()
+                    {
+                        *action = Some(UiAction::ApplyUpdate);
+                    }
+                }
+            });
         });
     }
 
     pub(super) fn devices_page(&mut self, ui: &mut Ui, action: &mut Option<UiAction>) {
-        self.subpage_bar(ui, &tr("设备"), action);
+        self.subpage_bar(ui, &tr("设备管理"), action);
         let p = self.theme.palette();
         let phones = self.snapshot["phones"].clone();
         let rename_id = self.rename_id.clone();
@@ -925,7 +1244,7 @@ impl NativeApp {
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add(egui::Label::new(
-                        RichText::new(tr("设备")).size(18.0).color(p.text),
+                        RichText::new(tr("设备管理")).size(18.0).color(p.text),
                     ));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if design::button_with_icon(
@@ -1332,164 +1651,6 @@ impl NativeApp {
         });
     }
 
-    pub(super) fn about_page(&mut self, ui: &mut Ui, action: &mut Option<UiAction>) {
-        self.subpage_bar(ui, &tr("关于"), action);
-        let p = self.theme.palette();
-        let version = self
-            .snapshot
-            .pointer("/app/version")
-            .and_then(Value::as_str)
-            .unwrap_or(env!("CARGO_PKG_VERSION"))
-            .to_string();
-        let update = self.snapshot["app"]["update"].clone();
-
-        subpage_scroll(ui, &p, 760.0, |ui| {
-            design::card_frame(&p, 22).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let row_width = ui.available_width();
-                ui.allocate_ui_with_layout(
-                    Vec2::new(row_width, 58.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        let (icon_rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
-                        ui.painter().rect_filled(icon_rect, 14.0, p.accent);
-                        design::paint_icon(
-                            ui.painter(),
-                            Rect::from_center_size(icon_rect.center(), Vec2::splat(26.0)),
-                            Icon::Message,
-                            p.accent_text,
-                            1.7,
-                        );
-                        let remaining = (ui.available_width() - 18.0).max(80.0);
-                        let (info, _) = ui.allocate_exact_size(
-                            Vec2::new(remaining, 52.0),
-                            Sense::hover(),
-                        );
-                        design::paint_text(
-                            ui.painter(),
-                            Rect::from_min_max(
-                                Pos2::new(info.left(), info.top() + 2.0),
-                                Pos2::new(info.right(), info.top() + 26.0),
-                            ),
-                            WINDOW_TITLE,
-                            19.0,
-                            p.text,
-                            Align::Min,
-                        );
-                        let label = format!("v{version}");
-                        let chip_width = design::text_width(ui, &label, 11.0) + 18.0;
-                        let chip = Rect::from_min_size(
-                            Pos2::new(info.left(), info.top() + 31.0),
-                            Vec2::new(chip_width, 20.0),
-                        );
-                        ui.painter().rect_filled(chip, 6.0, p.surface_alt);
-                        design::paint_centered_text(
-                            ui.painter(),
-                            chip.center(),
-                            &label,
-                            11.0,
-                            p.muted,
-                        );
-                    },
-                );
-                ui.add_space(14.0);
-                design::wrapped_label(
-                    ui,
-                    &p,
-                    &tl(
-                        "Windows SMS Bridge 是 Android SMS Bridge 的原生 Windows 客户端。",
-                        "Windows SMS Bridge is the native Windows client for Android SMS Bridge.",
-                        "Windows SMS Bridge は Android SMS Bridge のネイティブ Windows クライアントです。",
-                    ),
-                    13.2,
-                    p.text,
-                );
-                ui.add_space(6.0);
-                design::wrapped_label(
-                    ui,
-                    &p,
-                    &tl(
-                        "短信在本机处理，数据目录位于 %APPDATA%\\Windows SMS Bridge。",
-                        "Messages are processed locally. The data folder is %APPDATA%\\Windows SMS Bridge.",
-                        "メッセージはこの PC 上で処理されます。データフォルダーは %APPDATA%\\Windows SMS Bridge です。",
-                    ),
-                    12.5,
-                    p.muted,
-                );
-            });
-
-            ui.add_space(14.0);
-            design::card_frame(&p, 18).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                design::section_header(
-                    ui,
-                    &p,
-                    Icon::Refresh,
-                    &tl("检查更新", "Check for updates", "アップデートを確認"),
-                );
-                ui.add_space(12.0);
-                let checking = update["checking"].as_bool().unwrap_or(false);
-                if checking {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.add(egui::Spinner::new().size(14.0).color(p.accent));
-                        ui.add(egui::Label::new(
-                            RichText::new(tl(
-                                "正在检查更新…",
-                                "Checking for updates…",
-                                "アップデートを確認中…",
-                            ))
-                            .size(13.0)
-                            .color(p.muted),
-                        ));
-                    });
-                } else if design::button_with_icon(
-                    ui,
-                    &p,
-                    Icon::Refresh,
-                    &tl("检查更新", "Check for updates", "アップデートを確認"),
-                    ButtonKind::Secondary,
-                )
-                .clicked()
-                {
-                    *action = Some(UiAction::CheckUpdate);
-                }
-
-                if update["available"].as_bool().unwrap_or(false) {
-                    ui.add_space(12.0);
-                    design::divider(ui, &p);
-                    let v = update["version"].as_str().unwrap_or("").to_string();
-                    ui.add_space(4.0);
-                    ui.add(egui::Label::new(
-                        RichText::new(i18n::t("发现新版本 {v}", &[("v", &v)]))
-                            .size(14.0)
-                            .color(p.text),
-                    ));
-                    if let Some(notes) = update["notes"].as_str() {
-                        if !notes.is_empty() {
-                            ui.add_space(6.0);
-                            design::wrapped_label(ui, &p, notes, 12.5, p.muted);
-                        }
-                    }
-                    ui.add_space(10.0);
-                    let apply_label = i18n::t("更新到 {v}", &[("v", &v)]);
-                    if design::button_with_icon(
-                        ui,
-                        &p,
-                        Icon::Check,
-                        &apply_label,
-                        ButtonKind::Primary,
-                    )
-                    .clicked()
-                    {
-                        *action = Some(UiAction::ApplyUpdate);
-                    }
-                }
-            });
-        });
-    }
 }
 
 /// Floating appearance panel anchored below the header button. Painted in an
@@ -1764,6 +1925,210 @@ fn sidebar_row(
         .clicked()
 }
 
+/// Width of the date-range selector: wide enough for the longest option in
+/// the current language, fixed across all options so switching never shifts
+/// the toolbar.
+fn date_range_button_width(ui: &Ui) -> f32 {
+    let widest = DateRange::OPTIONS
+        .iter()
+        .map(|range| design::text_width(ui, &date_range_label(*range), 13.0))
+        .fold(0.0f32, f32::max);
+    (12.0 + 16.0 + 7.0 + widest + 8.0 + 14.0 + 12.0)
+        .ceil()
+        .max(132.0)
+}
+
+fn date_range_button(
+    ui: &mut Ui,
+    p: &Palette,
+    range: DateRange,
+    open: bool,
+    width: f32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let (fill, stroke, ink) = if open {
+        (p.accent_soft, Stroke::new(1.0, p.accent), p.accent)
+    } else if pressed {
+        (p.surface_active, Stroke::new(1.0, p.border_strong), p.text)
+    } else if hovered {
+        (p.surface_hover, Stroke::new(1.0, p.border_strong), p.text)
+    } else {
+        (p.input_bg, Stroke::new(1.0, p.input_border), p.text)
+    };
+    ui.painter().rect_filled(rect, 10.0, fill);
+    ui.painter()
+        .rect_stroke(rect, 10.0, stroke, StrokeKind::Inside);
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 12.0 + 8.0, rect.center().y),
+        Vec2::splat(16.0),
+    );
+    design::paint_icon(
+        ui.painter(),
+        icon_rect,
+        Icon::Calendar,
+        if open { p.accent } else { p.muted },
+        1.6,
+    );
+    let label = date_range_label(range);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label, design::font(13.0), ink);
+    let text_pos = Pos2::new(
+        rect.left() + 12.0 + 16.0 + 7.0,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(text_pos, galley, ink);
+    let chevron = Rect::from_center_size(
+        Pos2::new(rect.right() - 12.0 - 7.0, rect.center().y),
+        Vec2::splat(14.0),
+    );
+    design::paint_icon(
+        ui.painter(),
+        chevron,
+        Icon::ChevronDown,
+        if open { p.accent } else { p.muted },
+        1.6,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tr("按日期筛选"))
+}
+
+fn date_range_popover(
+    ctx: &egui::Context,
+    anchor: Rect,
+    p: &Palette,
+    current: DateRange,
+    action: &mut Option<UiAction>,
+) -> bool {
+    const ROW_HEIGHT: f32 = 32.0;
+    const ROW_GAP: f32 = 2.0;
+    const PAD: f32 = 6.0;
+    let width = anchor.width().max(176.0);
+    let height = PAD * 2.0
+        + ROW_HEIGHT * DateRange::OPTIONS.len() as f32
+        + ROW_GAP * (DateRange::OPTIONS.len().saturating_sub(1)) as f32;
+    let screen = ctx.viewport_rect();
+    let max_x = (screen.right() - width - 8.0).max(screen.left() + 8.0);
+    let x = anchor.left().clamp(screen.left() + 8.0, max_x);
+    let y = (anchor.bottom() + 6.0).min((screen.bottom() - height - 8.0).max(screen.top() + 8.0));
+    let inner_width = width - PAD * 2.0;
+    let mut chosen = None;
+    let area = egui::Area::new(egui::Id::unique("native-date-range-popover"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(Pos2::new(x, y))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.surface)
+                .stroke(Stroke::new(1.0, p.border_strong))
+                .corner_radius(12.0)
+                .inner_margin(egui::Margin::same(PAD as i8))
+                .show(ui, |ui| {
+                    ui.set_width(inner_width);
+                    ui.spacing_mut().item_spacing = Vec2::new(0.0, ROW_GAP);
+                    for option in DateRange::OPTIONS {
+                        let selected = option == current;
+                        let (rect, response) =
+                            ui.allocate_exact_size(Vec2::new(inner_width, ROW_HEIGHT), Sense::click());
+                        if selected {
+                            ui.painter().rect_filled(rect, 8.0, p.accent_soft);
+                        } else if response.hovered() {
+                            ui.painter().rect_filled(rect, 8.0, p.surface_hover);
+                        }
+                        let label = date_range_label(option);
+                        let ink = if selected { p.accent } else { p.text };
+                        let galley = ui
+                            .painter()
+                            .layout_no_wrap(label, design::font(13.0), ink);
+                        ui.painter().galley(
+                            Pos2::new(rect.left() + 12.0, rect.center().y - galley.size().y * 0.5),
+                            galley,
+                            ink,
+                        );
+                        if selected {
+                            let check = Rect::from_center_size(
+                                Pos2::new(rect.right() - 18.0, rect.center().y),
+                                Vec2::splat(15.0),
+                            );
+                            design::paint_icon(ui.painter(), check, Icon::Check, p.accent, 1.8);
+                        }
+                        if response
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            chosen = Some(option);
+                        }
+                    }
+                });
+        });
+
+    if let Some(option) = chosen {
+        *action = Some(UiAction::SetDateRange(option));
+        return true;
+    }
+    let rect = area.response.rect;
+    let pointer = ctx.input(|i| i.pointer.interact_pos());
+    let clicked = ctx.input(|i| i.pointer.any_click());
+    let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let outside_click = clicked
+        && pointer
+            .map(|position| !rect.contains(position) && !anchor.contains(position))
+            .unwrap_or(false);
+    escape || outside_click
+}
+
+/// Empty conversation list caused only by the active date window: explain
+/// which window is empty and offer a one-click return to all dates.
+fn paint_date_range_empty(
+    ui: &mut Ui,
+    p: &Palette,
+    range: DateRange,
+) -> Option<UiAction> {
+    let width = ui.available_width().max(1.0);
+    let height = ui.available_height().max(1.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let center = rect.center();
+    let box_rect = Rect::from_center_size(Pos2::new(center.x, center.y - 42.0), Vec2::splat(56.0));
+    ui.painter().rect_filled(box_rect, 16.0, p.surface_alt);
+    ui.painter().rect_stroke(
+        box_rect,
+        16.0,
+        Stroke::new(1.0, p.border),
+        StrokeKind::Inside,
+    );
+    design::paint_icon(
+        ui.painter(),
+        Rect::from_center_size(box_rect.center(), Vec2::splat(26.0)),
+        Icon::Calendar,
+        p.muted,
+        1.5,
+    );
+    let range_text = date_range_label(range);
+    let title = i18n::t("{range}没有短信", &[("range", &range_text)]);
+    design::paint_centered_text(
+        ui.painter(),
+        Pos2::new(center.x, center.y + 6.0),
+        &title,
+        13.5,
+        p.muted,
+    );
+    let label = tr("查看全部日期");
+    let button_width = (design::text_width(ui, &label, 13.0) + 30.0).ceil();
+    let button_rect = Rect::from_center_size(
+        Pos2::new(center.x, center.y + 48.0),
+        Vec2::new(button_width, 34.0),
+    );
+    let clicked = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(button_rect), |ui| {
+            design::button(ui, p, &label, ButtonKind::Secondary)
+        })
+        .inner
+        .clicked();
+    clicked.then_some(UiAction::SetDateRange(DateRange::All))
+}
+
 /// Search box with a painted search glyph, hint and a clear affordance.
 fn search_field(ui: &mut Ui, p: &Palette, text: &mut String, width: f32) -> (bool, bool) {
     let has_text = !text.is_empty();
@@ -1873,7 +2238,7 @@ fn paint_conversation_row(
         painter.rect_filled(rect, 12.0, p.surface_hover);
     }
     let avatar_center = Pos2::new(rect.left() + 27.0, rect.center().y);
-    design::avatar(painter, avatar_center, 21.0, &row.address);
+        design::avatar(painter, p, avatar_center, 21.0, &row.address);
 
     let text_left = rect.left() + 62.0;
     let text_right = rect.right() - 10.0;
@@ -1947,56 +2312,96 @@ fn clock_time(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-fn paint_message_row(
-    painter: &egui::Painter,
-    p: &Palette,
-    full_rect: Rect,
-    row: &Value,
-    date: i64,
-    show_day: bool,
-) {
-    if show_day {
-        let label = day_label(date);
-        let day_galley = painter.layout_no_wrap(label, design::font(11.0), p.muted);
-        let pill = Rect::from_center_size(
-            Pos2::new(full_rect.center().x, full_rect.top() + 14.0),
-            Vec2::new((day_galley.size().x + 24.0).clamp(56.0, 240.0), 20.0),
-        );
-        painter.rect_filled(pill, 10.0, p.surface_alt);
-        painter.rect_stroke(
-            pill,
-            10.0,
-            Stroke::new(1.0, p.border),
-            StrokeKind::Inside,
-        );
-        let position = Pos2::new(
-            pill.center().x - day_galley.size().x * 0.5,
-            pill.center().y - day_galley.size().y * 0.5,
-        );
-        painter.galley(position, day_galley, p.muted);
-    }
+fn message_date_pill(full_rect: Rect, label_width: f32) -> Rect {
+    Rect::from_center_size(
+        Pos2::new(
+            full_rect.center().x,
+            full_rect.top() + MESSAGE_DATE_TOP + MESSAGE_DATE_HEIGHT * 0.5,
+        ),
+        Vec2::new(
+            (label_width + 24.0).clamp(56.0, 240.0),
+            MESSAGE_DATE_HEIGHT,
+        ),
+    )
+}
 
-    let top = full_rect.top() + if show_day { 24.0 } else { 8.0 };
-    let left_limit = full_rect.left() + 20.0;
-    let right_limit = full_rect.right() - 20.0;
-    let available_width = (right_limit - left_limit).max(120.0);
-    let max_bubble_width = (available_width * 0.74).clamp(220.0, 680.0).min(available_width);
+/// Two fine horizontal rules flanking the day pill, on the pill's optical
+/// center line, with breathing room before the pill and the panel edges.
+fn message_date_separators(full_rect: Rect, pill: Rect) -> [(Pos2, Pos2); 2] {
+    let y = pill.center().y.round() + 0.5;
+    [
+        (
+            Pos2::new(full_rect.left() + 20.0, y),
+            Pos2::new(pill.left() - 10.0, y),
+        ),
+        (
+            Pos2::new(pill.right() + 10.0, y),
+            Pos2::new(full_rect.right() - 20.0, y),
+        ),
+    ]
+}
 
-    let outgoing = row.get("type").and_then(Value::as_str) == Some("sent");
-    let raw_body = row.get("body").and_then(Value::as_str).unwrap_or("");
+/// Widest bubble a row may use. The 74% cap keeps long messages readable
+/// without letting them span the whole pane.
+pub(super) fn message_bubble_max_width(row_width: f32) -> f32 {
+    let available = (row_width - 40.0).max(120.0);
+    (available * 0.74).clamp(220.0, 680.0).min(available)
+}
+
+/// Body text as painted: a long SMS is previewed, an empty one gets a label.
+fn message_body_text(raw_body: &str) -> String {
     let body = preview(raw_body, 180);
-    let body_text = if body.is_empty() {
+    if body.is_empty() {
         tl("（空短信）", "(empty message)", "（空メッセージ）")
     } else {
         body
-    };
+    }
+}
+
+/// Measured geometry of one message row. The height cache and the painter
+/// share it, so a reserved row can never be shorter than the bubble drawn
+/// into it.
+struct MessageRowGeometry {
+    body: Arc<egui::Galley>,
+    stamp: Option<Arc<egui::Galley>>,
+    body_size: Vec2,
+    gap: f32,
+    pad: f32,
+    bubble_width: f32,
+    bubble_height: f32,
+}
+
+impl MessageRowGeometry {
+    /// Band above the bubble: the day pill, or just the row gap.
+    fn top_band(show_day: bool) -> f32 {
+        if show_day {
+            MESSAGE_BUBBLE_TOP
+        } else {
+            MESSAGE_BUBBLE_TOP_PLAIN
+        }
+    }
+
+    fn row_height(&self, show_day: bool) -> f32 {
+        Self::top_band(show_day) + self.bubble_height + MESSAGE_BOTTOM_PAD
+    }
+}
+
+fn message_row_geometry(
+    painter: &egui::Painter,
+    p: &Palette,
+    row_width: f32,
+    body_text: &str,
+    outgoing: bool,
+    date: i64,
+) -> MessageRowGeometry {
+    let max_bubble_width = message_bubble_max_width(row_width);
     let text_color = if outgoing {
         p.bubble_out_text
     } else {
         p.text
     };
     let mut job = LayoutJob::simple(
-        body_text,
+        body_text.to_string(),
         design::font(13.0),
         text_color,
         (max_bubble_width - 24.0).max(40.0),
@@ -2005,8 +2410,8 @@ fn paint_message_row(
     job.wrap.overflow_character = Some('…');
     job.wrap.break_anywhere = false;
     job.break_on_newline = false;
-    let body_galley = painter.layout_job(job);
-    let body_size = body_galley.size();
+    let body = painter.layout_job(job);
+    let body_size = body.size();
 
     let stamp = clock_time(date);
     let stamp_text = if outgoing {
@@ -2023,35 +2428,243 @@ fn paint_message_row(
     } else {
         p.faint
     };
-    let stamp_galley = if stamp_text.is_empty() {
+    let stamp = if stamp_text.is_empty() {
         None
     } else {
         Some(painter.layout_no_wrap(stamp_text, design::font(10.8), stamp_color))
     };
-    let stamp_width = stamp_galley
+    let stamp_size = stamp
         .as_ref()
-        .map(|galley| galley.size().x)
-        .unwrap_or(0.0);
-    let stamp_height = stamp_galley
-        .as_ref()
-        .map(|galley| galley.size().y)
-        .unwrap_or(0.0);
-    let gap = if stamp_galley.is_some() { 2.0 } else { 0.0 };
+        .map(|galley| galley.size())
+        .unwrap_or(Vec2::ZERO);
+    let gap = if stamp.is_some() { 2.0 } else { 0.0 };
     let pad = 6.0;
     let bubble_width = (body_size.x + 24.0)
-        .max(stamp_width + 24.0)
+        .max(stamp_size.x + 24.0)
         .max(62.0)
         .min(max_bubble_width);
-    let max_height = (full_rect.bottom() - 2.0 - top).max(40.0);
-    let bubble_height = (pad * 2.0 + body_size.y + gap + stamp_height).min(max_height);
+    let bubble_height = pad * 2.0 + body_size.y + gap + stamp_size.y;
+    MessageRowGeometry {
+        body,
+        stamp,
+        body_size,
+        gap,
+        pad,
+        bubble_width,
+        bubble_height,
+    }
+}
+
+/// Height one row needs for the given message. The height cache measures rows
+/// it never paints, so this stays the single source of truth for what
+/// [`paint_message_row`] draws.
+pub(super) fn measure_message_row(
+    painter: &egui::Painter,
+    p: &Palette,
+    row_width: f32,
+    raw_body: &str,
+    outgoing: bool,
+    date: i64,
+    show_day: bool,
+) -> f32 {
+    let body_text = message_body_text(raw_body);
+    message_row_geometry(painter, p, row_width, &body_text, outgoing, date).row_height(show_day)
+}
+
+#[derive(Default)]
+struct MessageSelection {
+    action: Option<UiAction>,
+}
+
+fn selectable_body(ui: &mut Ui, body: &str, geometry: &MessageRowGeometry, text_color: Color32) -> egui::Response {
+    let width = (geometry.body_size.x + 4.0).max(1.0);
+    let height = geometry.body_size.y.max(1.0);
+    let wrap_width = (geometry.body_size.x + 4.0).max(1.0);
+    let font = design::font(13.0);
+    let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _wrap_width: f32| {
+        let mut job = LayoutJob::simple(
+            text.as_str().to_owned(),
+            font.clone(),
+            text_color,
+            wrap_width,
+        );
+        job.wrap.max_rows = 2;
+        job.wrap.overflow_character = Some('…');
+        job.wrap.break_anywhere = false;
+        job.break_on_newline = false;
+        ui.fonts_mut(|fonts| fonts.layout_job(job))
+    };
+    let mut filter = egui::EventFilter::default();
+    filter.horizontal_arrows = true;
+    filter.tab = false;
+    egui::TextEdit::multiline(&mut &*body)
+        .id_salt("message-body")
+        .event_filter(filter)
+        .frame(egui::Frame::NONE)
+        .margin(egui::Margin::ZERO)
+        .text_color(text_color)
+        .char_limit(body.chars().count())
+        .desired_width(width)
+        .min_size(Vec2::new(width, height))
+        .layouter(&mut layouter)
+        .show(ui)
+        .response
+        .response
+}
+
+fn message_body_selection(
+    ui: &mut Ui,
+    bubble: Rect,
+    index: usize,
+    geometry: &MessageRowGeometry,
+    p: &Palette,
+    outgoing: bool,
+    row: &Value,
+    row_response: &egui::Response,
+    address: &str,
+) -> MessageSelection {
+    let body = row.get("body").and_then(Value::as_str).unwrap_or("");
+    let text_color = if outgoing { p.bubble_out_text } else { p.text };
+    let rect = Rect::from_min_size(
+        Pos2::new(bubble.left() + 12.0, bubble.top() + geometry.pad),
+        Vec2::new(geometry.body_size.x + 4.0, geometry.body_size.y.max(1.0)),
+    )
+    .intersect(ui.clip_rect());
+    let mut result = MessageSelection::default();
+    // Create text widgets strictly for visible rows. The viewport also lays
+    // out overscanned rows, which should not allocate a TextEditState/undoer.
+    let visible = rect.is_positive() && ui.clip_rect().intersects(rect);
+    if !body.is_empty() && visible {
+    if body.chars().count() > 1 {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            ui.set_clip_rect(rect);
+            ui.push_id(index, |ui| {
+                let response = selectable_body(ui, body, geometry, text_color);
+                let response = response.interact(Sense::click());
+                let selected = message_edit_selection(ui, &response, body);
+                if let Some(selected) = selected {
+                    if ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Copy))) {
+                        result.action = Some(UiAction::CopyText { text: selected.to_string(), selected: true });
+                    }
+                }
+                if response.secondary_clicked() {
+                    let selected = message_edit_selection(ui, &response, body).map(str::to_string);
+                    result.action = message_row_menu(row_response, body, address, p, selected.as_deref());
+                }
+            });
+        });
+    }
+    }
+    result
+}
+
+fn message_edit_selection<'a>(ui: &egui::Ui, response: &egui::Response, body: &'a str) -> Option<&'a str> {
+    let state = egui::TextEdit::load_state(ui.ctx(), response.id)?;
+    let range = state.cursor.char_range()?;
+    if range.is_empty() {
+        return None;
+    }
+    let indices = range.as_sorted_char_range();
+    let total = body.chars().count();
+    if indices.start.0 >= indices.end.0 || indices.end.0 > total {
+        return None;
+    }
+    Some(range.slice_str(body))
+}
+
+/// Right-click menu for one message row. Returns the action for the entry the
+/// user picked, if any.
+pub(crate) fn message_row_menu(
+    row_response: &egui::Response,
+    body: &str,
+    address: &str,
+    p: &Palette,
+    selected: Option<&str>,
+) -> Option<UiAction> {
+    let mut chosen = None;
+    let body = body.to_string();
+    let address = address.to_string();
+    let selected = selected.map(str::to_string);
+    let p = *p;
+    row_response.context_menu(|ui| {
+        ui.set_style(egui::style::Style {
+            visuals: super::ThemeChoice::visuals_for_palette(&p),
+            ..ui.style().as_ref().clone()
+        });
+        chosen = message_row_menu_ui(ui, &body, &address, &p, selected.as_deref());
+    });
+    chosen
+}
+
+pub(crate) fn message_row_menu_ui(ui: &mut Ui, body: &str, address: &str, p: &Palette, selected: Option<&str>) -> Option<UiAction> {
+    ui.set_min_width(148.0);
+    ui.spacing_mut().item_spacing.y = 4.0;
+    let mut chosen = None;
+    let (copy_label, copy_body, count) = match selected {
+        Some(selection) if !selection.is_empty() => ("复制所选内容", selection, true),
+        _ => ("复制短信内容", body, false),
+    };
+    if design::button(ui, p, &super::i18n::t(copy_label, &[]), ButtonKind::Ghost).clicked() {
+        chosen = Some(UiAction::CopyText { text: copy_body.to_string(), selected: count });
+        ui.close();
+    }
+    if design::button(ui, p, &super::i18n::t("复制号码", &[]), ButtonKind::Ghost).clicked() {
+        chosen = Some(UiAction::CopyAddress(address.to_string()));
+        ui.close();
+    }
+    ui.add_enabled(false, egui::Label::new(
+        RichText::new(super::i18n::t("右键可复制短信", &[])).size(10.5).color(p.muted),
+    ));
+    chosen
+}
+
+fn paint_message_row(
+    painter: &egui::Painter,
+    p: &Palette,
+    full_rect: Rect,
+    geometry: &MessageRowGeometry,
+    outgoing: bool,
+    date: i64,
+    show_day: bool,
+) -> Rect {
+    if show_day {
+        let label = day_label(date);
+        let mut day_job = LayoutJob::simple_singleline(label, design::font(11.0), p.muted);
+        day_job.halign = Align::Center;
+        day_job.justify = false;
+        let day_galley = painter.layout_job(day_job);
+        let pill = message_date_pill(full_rect, day_galley.size().x);
+        for (start, end) in message_date_separators(full_rect, pill) {
+            if end.x > start.x {
+                painter.line_segment([start, end], Stroke::new(1.0, p.border_strong));
+            }
+        }
+        painter.rect_filled(pill, 10.0, p.surface_alt);
+        painter.rect_stroke(
+            pill,
+            10.0,
+            Stroke::new(1.0, p.border),
+            StrokeKind::Inside,
+        );
+        let day_pos = pill.center() - day_galley.rect.center().to_vec2();
+        painter.galley(day_pos, day_galley, p.muted);
+    }
+
+    let top = full_rect.top() + MessageRowGeometry::top_band(show_day);
+    let left_limit = full_rect.left() + 20.0;
+    let right_limit = full_rect.right() - 20.0;
+    // The row was measured for this width, so the clamp only bites for the
+    // single frame after a resize, before the height cache catches up.
+    let max_height = (full_rect.bottom() - MESSAGE_BOTTOM_PAD - top).max(24.0);
+    let bubble_height = geometry.bubble_height.min(max_height);
     let bubble_left = if outgoing {
-        right_limit - bubble_width
+        right_limit - geometry.bubble_width
     } else {
         left_limit
     };
     let bubble = Rect::from_min_size(
         Pos2::new(bubble_left, top),
-        Vec2::new(bubble_width, bubble_height),
+        Vec2::new(geometry.bubble_width, bubble_height),
     );
     let radius = if outgoing {
         CornerRadius {
@@ -2081,21 +2694,22 @@ fn paint_message_row(
             StrokeKind::Inside,
         );
     }
-    painter.galley(
-        Pos2::new(bubble.left() + 12.0, bubble.top() + pad),
-        body_galley,
-        text_color,
-    );
-    if let Some(galley) = stamp_galley {
+    if let Some(galley) = &geometry.stamp {
+        let stamp_color = if outgoing {
+            p.bubble_out_muted
+        } else {
+            p.faint
+        };
         painter.galley(
             Pos2::new(
                 bubble.left() + 12.0,
-                bubble.top() + pad + body_size.y + gap,
+                bubble.top() + geometry.pad + geometry.body_size.y + geometry.gap,
             ),
-            galley,
+            galley.clone(),
             stamp_color,
         );
     }
+    bubble
 }
 
 #[cfg(test)]
@@ -2105,7 +2719,7 @@ mod tests {
     #[test]
     fn version_badge_stays_a_compact_pill_inside_the_header_row() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
             for theme in ThemeChoice::ALL {
                 let p = design::palette(theme);
                 let mut measured = None;
@@ -2124,5 +2738,224 @@ mod tests {
                 assert_ne!(p.surface_alt, p.topbar);
             }
         });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn day_pills_and_rules_stay_clear_of_message_bubbles() {
+        for width in [420.0, 620.0, 900.0] {
+            let row_height = MESSAGE_BUBBLE_TOP + 48.0 + MESSAGE_BOTTOM_PAD;
+            let full_rect = Rect::from_min_size(
+                Pos2::new(20.0, 120.0),
+                Vec2::new(width, row_height),
+            );
+            for label_width in [20.0, 32.0, 64.0, 120.0, 220.0] {
+                let pill = message_date_pill(full_rect, label_width);
+                assert!(full_rect.contains_rect(pill), "pill escaped its row");
+                assert_eq!(pill.height(), MESSAGE_DATE_HEIGHT);
+                assert_eq!(
+                    pill.top(),
+                    full_rect.top() + MESSAGE_DATE_TOP,
+                    "day pill must keep its reserved top band"
+                );
+                let bubble_top = full_rect.top() + MESSAGE_BUBBLE_TOP;
+                assert!(
+                    bubble_top - pill.bottom() >= 8.0,
+                    "pill bottom {} should leave a gap above bubble top {bubble_top}",
+                    pill.bottom()
+                );
+
+                let rules = message_date_separators(full_rect, pill);
+                let line_y = pill.center().y.round() + 0.5;
+                assert_eq!(rules[0].0.y, line_y);
+                assert_eq!(rules[0].1.y, line_y);
+                assert_eq!(rules[1].0.y, line_y);
+                assert_eq!(rules[1].1.y, line_y);
+                assert_eq!(rules[0].0.x, full_rect.left() + 20.0);
+                assert_eq!(rules[0].1.x, pill.left() - 10.0);
+                assert_eq!(rules[1].0.x, pill.right() + 10.0);
+                assert_eq!(rules[1].1.x, full_rect.right() - 20.0);
+                assert!(rules[0].1.x > rules[0].0.x, "left rule should be visible");
+                assert!(rules[1].1.x > rules[1].0.x, "right rule should be visible");
+            }
+        }
+    }
+
+    #[test]
+    fn same_day_rows_tighten_and_measured_rows_fit_their_bubbles() {
+        let ctx = egui::Context::default();
+        let p = ThemeChoice::Dark.palette();
+        let long = "这是一条需要换行展示的较长短信内容。".repeat(4);
+        let date = 1_700_000_000_000;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let painter = ui.painter();
+            let short = measure_message_row(painter, &p, 620.0, "你好", false, date, false);
+            let dated = measure_message_row(painter, &p, 620.0, "你好", false, date, true);
+            let wrapped = measure_message_row(painter, &p, 620.0, &long, false, date, false);
+
+            // Two same-day bubbles are separated by the plain band plus the
+            // bottom pad, which is the whole point of measuring per row.
+            let same_day_gap = MessageRowGeometry::top_band(false) + MESSAGE_BOTTOM_PAD;
+            assert!(
+                same_day_gap <= 12.0,
+                "same-day bubbles should sit close together, gap is {same_day_gap}"
+            );
+            // A day pill only costs the extra band, nothing else.
+            assert_eq!(dated - short, MESSAGE_BUBBLE_TOP - MESSAGE_BUBBLE_TOP_PLAIN);
+            assert!(
+                MessageRowGeometry::top_band(true)
+                    >= MESSAGE_DATE_TOP + MESSAGE_DATE_HEIGHT + 8.0,
+                "the day pill needs its own band above the bubble"
+            );
+            assert!(
+                wrapped > short,
+                "a message that wraps to two lines needs more height ({wrapped} vs {short})"
+            );
+
+            // The painter draws exactly what the measurement reserved.
+            let geometry = message_row_geometry(painter, &p, 620.0, "你好", false, date);
+            assert_eq!(geometry.row_height(false), short);
+            let row = Rect::from_min_size(Pos2::new(20.0, 120.0), Vec2::new(620.0, short));
+            let bubble_top = row.top() + MessageRowGeometry::top_band(false);
+            assert!(
+                bubble_top + geometry.bubble_height + MESSAGE_BOTTOM_PAD <= row.bottom(),
+                "the bubble must fit inside the row it was measured for"
+            );
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn expanded_sidebar_is_resizable_while_compact_rail_stays_fixed() {
+        assert_eq!(
+            sidebar_sizing(false),
+            SidebarSizing {
+                resizable: true,
+                width: 236.0,
+                min: 200.0,
+                max: 340.0,
+            }
+        );
+        assert_eq!(
+            sidebar_sizing(true),
+            SidebarSizing {
+                resizable: false,
+                width: 64.0,
+                min: 64.0,
+                max: 64.0,
+            }
+        );
+        assert!(MIN_WIDTH - SIDEBAR_WIDTH_MAX >= 560.0);
+    }
+
+    fn run_sidebar_frame(
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> f32 {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(1002.0, 807.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut width = 0.0;
+        let mut output = ctx.run_ui(raw, |ui| {
+            let panel = sidebar_panel(false).show(ui, |ui| {
+                // A panel's outer width is driven by its content: fill the
+                // available width the way the real sidebar rows do.
+                ui.allocate_space(Vec2::new(ui.available_width(), 600.0));
+            });
+            width = panel.response.rect.width();
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.allocate_space(Vec2::new(400.0, 600.0));
+            });
+        });
+        output.textures_delta.clear();
+        width
+    }
+
+    #[test]
+    fn dragging_the_expanded_sidebar_handle_actually_resizes_it() {
+        let ctx = egui::Context::default();
+        let initial = run_sidebar_frame(&ctx, 0.0, vec![]);
+        let start = Pos2::new(236.0, 300.0);
+        let pressed = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run_sidebar_frame(
+            &ctx,
+            0.1,
+            vec![egui::Event::PointerMoved(start), pressed(start, true)],
+        );
+        let mut widest = initial;
+        for (index, x) in [250.0_f32, 270.0, 290.0, 310.0].into_iter().enumerate() {
+            let pos = Pos2::new(x, 300.0);
+            let width = run_sidebar_frame(
+                &ctx,
+                0.2 + index as f64 * 0.1,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+            assert!(
+                width > initial && width >= widest,
+                "drag move to {x} should widen the sidebar; initial={initial}, widest={widest}, width={width}"
+            );
+            widest = width;
+        }
+        assert!(
+            widest > initial + 20.0,
+            "the sidebar should follow the full drag; initial={initial}, widest={widest}"
+        );
+        let end = Pos2::new(310.0, 300.0);
+        let resized = run_sidebar_frame(
+            &ctx,
+            0.7,
+            vec![pressed(end, false), egui::Event::PointerGone],
+        );
+        assert!(
+            (200.0..=340.0).contains(&resized) && resized > initial + 20.0,
+            "released sidebar should stay widened within its bounds; initial={initial}, resized={resized}"
+        );
+        let persisted = run_sidebar_frame(&ctx, 0.8, vec![]);
+        assert!(
+            (persisted - resized).abs() < 1.0,
+            "sidebar width should stay put after release; resized={resized}, persisted={persisted}"
+        );
+    }
+
+    #[test]
+    fn selection_slices_unicode_by_character_not_byte() {
+        let ctx = egui::Context::default();
+        let body = "验证码 628491 🔑";
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.label(body);
+            let response = ui.response().clone();
+            let state = egui::widgets::text_edit::TextEditState::default();
+            let expected = [("628491", 4, 10), ("🔑", 11, 12)];
+            for (want, start, end) in expected {
+                let mut state = egui::TextEdit::load_state(ui.ctx(), response.id).unwrap_or_else(|| state.clone());
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(start),
+                    egui::text::CCursor::new(end),
+                )));
+                egui::TextEdit::store_state(ui.ctx(), response.id, state);
+                assert_eq!(message_edit_selection(ui, &response, body), Some(want));
+            }
+            let mut state = egui::TextEdit::load_state(ui.ctx(), response.id).unwrap_or(state);
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(12),
+                egui::text::CCursor::new(99),
+            )));
+            egui::TextEdit::store_state(ui.ctx(), response.id, state);
+            assert_eq!(message_edit_selection(ui, &response, body), None);
+            ui.input_mut(|i| i.events.push(egui::Event::Copy));
+        });
+        output.textures_delta.clear();
     }
 }

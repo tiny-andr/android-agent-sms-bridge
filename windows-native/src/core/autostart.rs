@@ -15,7 +15,9 @@ const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 /// Values written by older builds / the old app name (main.js deletes them too).
 const LEGACY_VALUES: [&str; 2] = ["com.smsglass.app", "SMS Glass"];
 
-/// `"<exe>" "--hidden"` — the app starts in the tray.
+/// `"<exe>" "--autostart"` — a boot launch; the saved startup preference
+/// decides whether it begins in the tray. The old `--hidden` spelling stays
+/// recognised so existing registrations keep working until they are refreshed.
 pub fn autostart_value() -> String {
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
@@ -23,7 +25,7 @@ pub fn autostart_value() -> String {
     if exe.is_empty() {
         return String::new();
     }
-    format!("\"{exe}\" \"--hidden\"")
+    format!("\"{exe}\" \"--autostart\"")
 }
 
 fn run_key() -> Result<RegKey, String> {
@@ -62,13 +64,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn autostart_value_quotes_the_exe_and_passes_hidden() {
+    fn autostart_value_quotes_the_exe_and_marks_boot_launch() {
         let value = autostart_value();
         if std::env::current_exe().is_err() {
             return;
         }
         assert!(value.starts_with('"'), "{value}");
-        assert!(value.ends_with("\" \"--hidden\""), "{value}");
+        assert!(value.ends_with("\" \"--autostart\""), "{value}");
     }
 
     #[test]

@@ -54,6 +54,7 @@ pub struct AppState {
     pub store: Mutex<Store>,
     pub quitting: AtomicBool,
     pub maximized: AtomicBool,
+    pub last_clipboard_text: Mutex<Option<String>>,
     pub sync: Mutex<SyncState>,
     pub update: Mutex<UpdateState>,
     pub update_asset: Mutex<Option<UpdateAsset>>,
@@ -69,6 +70,7 @@ impl AppState {
             store: Mutex::new(store),
             quitting: AtomicBool::new(false),
             maximized: AtomicBool::new(false),
+            last_clipboard_text: Mutex::new(None),
             sync: Mutex::new(SyncState::default()),
             update: Mutex::new(UpdateState::default()),
             update_asset: Mutex::new(None),
@@ -191,6 +193,18 @@ impl Controller {
     pub fn query_page(&self, filter: &ViewFilter, offset: usize, limit: usize) -> MessagePage {
         let store = self.state.store.lock().unwrap();
         crate::query::query_page(&store, filter, offset, limit)
+    }
+
+    /// JSON-free page walk used to pre-measure the virtualized message list.
+    pub fn visit_message_page(
+        &self,
+        filter: &ViewFilter,
+        offset: usize,
+        limit: usize,
+        visit: impl FnMut(usize, &crate::core::store::MessageRow),
+    ) -> usize {
+        let store = self.state.store.lock().unwrap();
+        crate::query::visit_message_page(&store, filter, offset, limit, visit)
     }
 
     pub fn conversation_page(
