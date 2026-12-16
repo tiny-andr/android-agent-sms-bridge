@@ -131,11 +131,11 @@ builds work without a proxy.
 ## Windows client
 
 The desktop app lives in `windows-native/` — a native egui/glow client (single process,
-no WebView2). `windows-rust/` is the previous Tauri 2 client and stays as a reference
-implementation only. The old Electron client remains in git history (commit `cd17dda`).
+no WebView2). It is the only Windows client in the workspace; the retired Tauri 2 and
+Electron clients remain in git history only.
 
-Requirements: Rust with the MSVC toolchain, plus NSIS (`makensis`). If the Tauri CLI
-has been run on this machine its bundled NSIS is found automatically under
+Requirements: Rust with the MSVC toolchain, plus NSIS (`makensis`). The build script
+also finds the NSIS bundled with the Tauri CLI under
 `%LOCALAPPDATA%\tauri\NSIS\makensis.exe`.
 
 ```powershell
@@ -146,8 +146,8 @@ has been run on this machine its bundled NSIS is found automatically under
 
 The installer is written as `dist\Windows-SMSBridge-Client-Setup-<ver>.exe` (the
 release-asset name the updater looks for) with a matching `.sha256` file. It installs
-to `%LOCALAPPDATA%\Windows SMS Bridge\Windows SMS Bridge.exe` (same location as the
-Tauri build) and writes the same per-user uninstall registry key and shortcuts.
+to `%LOCALAPPDATA%\Windows SMS Bridge\Windows SMS Bridge.exe` (same per-user location
+as earlier releases) and writes the same uninstall registry key and shortcuts.
 
 Data lives in `%APPDATA%\Windows SMS Bridge\` (`config.json` + `messages.json`) —
 the same files the Electron build used, so upgrading keeps every pairing and
@@ -155,7 +155,8 @@ cached message. The pairing token is DPAPI-encrypted and only readable by the
 current Windows account.
 
 `windows-native/scripts/measure-native.ps1` is the memory measurement script.
-`windows-rust/README.build.md` documents the previous Tauri build (kept for reference).
+`windows-native/scripts/gen-rust-i18n.cjs` regenerates `src/core/i18n_table.rs` from
+`scripts/i18n.js`; pass `--check` to verify the committed table is current.
 
 Every app updates itself from this repository's GitHub Releases (the reader APK is the
 exception: it is installed manually). A release must be tagged `vX.Y.Z` and carry all

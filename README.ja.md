@@ -12,7 +12,7 @@ SMS データベースはリクエスト時または新着 SMS の到着時に�
 |---|---|
 | [android/](android/) | スマホアプリ：HTTPS で SMS API を提供 |
 | [android/client/](android/client/) | 閲覧用 APK：**別の**スマホに入れて、ペアリング済み端末の SMS を読む |
-| [windows-rust/](windows-rust/) | Windows クライアント（Tauri 2、システム WebView2）：ペアリング済み端末から同期して閲覧 |
+| [windows-native/](windows-native/) | Windows クライアント（Rust/egui ネイティブ、WebView2 なし）：ペアリング済み端末から同期して閲覧 |
 
 各リリースには役割ごとに名前を付けた 3 つの成果物を添付します。
 

@@ -12,7 +12,7 @@ Three apps live in this repository:
 |---|---|
 | [android/](android/) | Phone app: serves the SMS API over HTTPS |
 | [android/client/](android/client/) | Reader APK: install it on a **second** phone to read SMS from a paired phone |
-| [windows-rust/](windows-rust/) | Desktop client (Tauri 2, system WebView2): syncs and reads from a paired phone |
+| [windows-native/](windows-native/) | Desktop client (native Rust/egui, no WebView2): syncs and reads from a paired phone |
 
 Each release carries three artifacts, named by role:
 

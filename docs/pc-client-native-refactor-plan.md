@@ -1,5 +1,7 @@
 # Windows 客户端原生重构计划（去 WebView）
 
+> 2026-12-16 更新：本计划已落地，`refactor/native-ui` 已快进合入 `main`。旧 Tauri 2 客户端目录 `windows-rust/` 已从主分支移除，只保留在 git 历史（移除前最后提交 `9bbf318`）；下文提到 `windows-rust/` 的路径均为重构期历史记录。翻译词典与生成器现位于 `windows-native/scripts/`。
+
 状态：计划稿 v0.9 · 2026-12-16（M0 实测已回填，M1–M5 自动化验证完成；2h soak 未获事前同意已停，待用户实机验收）
 
 - 分支：`refactor/native-ui`（从 `main` 的 `a7a755c` 切出）

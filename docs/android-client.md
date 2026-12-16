@@ -8,7 +8,7 @@
 |---|---|---|
 | `android/app` | 短信桥**服务端**：读本机短信库，开 `https://<ip>:8787` 的 HTTPS API（[API.md](../API.md)） | 有短信的那台手机 |
 | `android/client` | 本文档说的**查短信客户端**：只读、缓存、展示 | 另一台手机 |
-| `windows-rust` | Windows 桌面客户端（Tauri 2），功能对齐参照物 | Windows |
+| `windows-native` | Windows 桌面客户端（原生 Rust/egui），现行版本 | Windows |
 
 本 APK 的 `applicationId` 是 `com.tinyandr.smsbridge.client`（debug 版加 `.debug`），和服务端 App 是两个独立应用，可以同机安装、互不影响。
 

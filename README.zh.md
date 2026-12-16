@@ -11,7 +11,7 @@
 |---|---|
 | [android/](android/) | 手机 App：用 HTTPS 提供短信接口 |
 | [android/client/](android/client/) | 查短信 APK：装在**另一台**手机上，读已配对手机的短信 |
-| [windows-rust/](windows-rust/) | Windows 桌面端（Tauri 2，系统 WebView2）：从已配对的手机同步并阅读 |
+| [windows-native/](windows-native/) | Windows 桌面端（原生 Rust/egui，无 WebView2）：从已配对的手机同步并阅读 |
 
 每个 Release 带三个产物，按角色命名：
 

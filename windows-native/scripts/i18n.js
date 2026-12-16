@@ -1,13 +1,14 @@
 /**
- * Shared translations for the main process, the preload bridge and the renderer.
+ * Translation dictionaries for the native Windows client (tray, dialogs,
+ * notifications, CSV export and painted UI labels).
  *
  * The key is the Chinese sentence used in the code, so a missing translation is
  * visible instead of silently empty. `{name}` style placeholders are filled by
  * the second argument of t().
  *
- * Loaded twice:
- *   · main process  → require('./src/shared/i18n')
- *   · renderer      → <script src="../shared/i18n.js"> exposing window.I18N
+ * This file is the source of truth: edit it, then run
+ * `node scripts/gen-rust-i18n.cjs` from windows-native/ to regenerate
+ * `src/core/i18n_table.rs`.
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -153,8 +154,10 @@
     '立即同步（Ctrl+R）': 'Sync now (Ctrl+R)',
     '复制号码': 'Copy number',
     '复制短信内容': 'Copy message text',
+    '复制所选内容': 'Copy selected text',
     '短信内容已复制': 'Message copied',
-    '右键可复制短信': 'Right-click to copy a message',
+    '已复制所选内容': 'Selected text copied',
+    '右键可复制短信': 'Drag to select text, right-click to copy',
     '导出为 CSV': 'Export as CSV',
     '号码已复制': 'Number copied',
     '{n} 条 · 最后一条 {when}': '{n} messages · last {when}',
@@ -458,8 +461,10 @@
     '立即同步（Ctrl+R）': '今すぐ同期 (Ctrl+R)',
     '复制号码': '番号をコピー',
     '复制短信内容': 'メッセージをコピー',
+    '复制所选内容': '選択したテキストをコピー',
     '短信内容已复制': 'メッセージをコピーしました',
-    '右键可复制短信': '右クリックでメッセージをコピーできます',
+    '已复制所选内容': '選択したテキストをコピーしました',
+    '右键可复制短信': 'ドラッグでテキストを選択し、右クリックでコピー',
     '导出为 CSV': 'CSV に書き出す',
     '号码已复制': '番号をコピーしました',
     '{n} 条 · 最后一条 {when}': '{n}件 · 最終 {when}',

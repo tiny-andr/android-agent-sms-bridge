@@ -14,7 +14,7 @@ rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 
-# Same HTTP + TLS stack as windows-rust: the phone presents a self-signed
+# Same HTTP + TLS stack as the previous Tauri client: the phone presents a self-signed
 # certificate and the client pins it, so no CA store is involved.
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
