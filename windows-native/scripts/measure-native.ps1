@@ -62,7 +62,11 @@ try {
     $p.Refresh()
     $procCount = $samples[-1].ProcessCount
     $firstLine = Get-Content -LiteralPath $log -TotalCount 1 -ErrorAction SilentlyContinue
-    $match = [regex]::Match((Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue), 'PROBE first_frame_ms=(\d+)')
+    # The final build prints nothing on startup, so the log can be empty.
+    $rawLog = ''
+    $logText = Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue
+    if ($null -ne $logText) { $rawLog = [string]$logText }
+    $match = [regex]::Match($rawLog, 'PROBE first_frame_ms=(\d+)')
     $firstFrameMs = if ($match.Success) { [int]$match.Groups[1].Value } else { $null }
     $ws = $samples | Measure-Object -Property WSPrivateMB -Minimum -Maximum -Average
     $last = $samples[-1]

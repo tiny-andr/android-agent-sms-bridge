@@ -5,6 +5,7 @@
 //! virtual lists fetch one screenful at a time with `query_page`.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,6 +22,10 @@ use crate::events::{AppEvent, EventSink};
 use crate::platform::Platform;
 use crate::query::{ConversationSummary, SimOption, ViewCounts, ViewFilter, ViewMode};
 
+mod design;
+mod pages;
+use design::Palette;
+
 pub const WINDOW_TITLE: &str = "Windows SMS Bridge";
 const TOAST_WINDOW_TITLE: &str = "Windows SMS Bridge Toast";
 const TOAST_VIEWPORT_KEY: &str = "windows-sms-bridge-toast";
@@ -28,8 +33,8 @@ const INITIAL_WIDTH: f32 = 1000.0;
 const INITIAL_HEIGHT: f32 = 640.0;
 const MIN_WIDTH: f32 = 900.0;
 const MIN_HEIGHT: f32 = 600.0;
-const CONVERSATION_ROW_HEIGHT: f32 = 68.0;
-const MESSAGE_ROW_HEIGHT: f32 = 68.0;
+const CONVERSATION_ROW_HEIGHT: f32 = 78.0;
+const MESSAGE_ROW_HEIGHT: f32 = 88.0;
 const UI_SCALE_MIN: f64 = 0.85;
 const UI_SCALE_MAX: f64 = 1.5;
 
@@ -69,43 +74,43 @@ impl ThemeChoice {
         }
     }
 
-    /// Approximate the original CSS palette (`styles.css` theme tokens).
+    pub fn palette(self) -> Palette {
+        design::palette(self)
+    }
+
+    /// Map the main-branch palette onto egui's own widget visuals (text
+    /// selection, caret, default scrollbars). Our painted shell reads the
+    /// same `Palette` directly so there is a single source of colour truth.
     pub fn visuals(self) -> egui::Visuals {
-        let (bg, faint, text, accent) = match self {
-            ThemeChoice::Dark => (
-                Color32::from_rgb(6, 6, 10),
-                Color32::from_rgb(15, 17, 28),
-                Color32::from_rgb(243, 244, 250),
-                Color32::from_rgb(125, 140, 255),
-            ),
-            ThemeChoice::Light => (
-                Color32::from_rgb(231, 234, 239),
-                Color32::from_rgb(219, 223, 231),
-                Color32::from_rgb(23, 26, 32),
-                Color32::from_rgb(79, 107, 255),
-            ),
-            ThemeChoice::Paper => (
-                Color32::from_rgb(233, 226, 211),
-                Color32::from_rgb(221, 211, 191),
-                Color32::from_rgb(31, 26, 20),
-                Color32::from_rgb(95, 111, 245),
-            ),
-        };
+        let p = self.palette();
         let mut visuals = if self == ThemeChoice::Dark {
             egui::Visuals::dark()
         } else {
             egui::Visuals::light()
         };
-        visuals.panel_fill = bg;
-        visuals.window_fill = bg;
-        visuals.extreme_bg_color = faint;
-        visuals.faint_bg_color = faint;
-        visuals.override_text_color = Some(text);
-        visuals.hyperlink_color = accent;
-        visuals.selection.bg_fill = accent.gamma_multiply(0.32);
-        visuals.selection.stroke = egui::Stroke::new(1.0, accent);
-        visuals.widgets.hovered.bg_fill = accent.gamma_multiply(0.18);
-        visuals.widgets.active.bg_fill = accent.gamma_multiply(0.28);
+        visuals.panel_fill = p.bg;
+        visuals.window_fill = p.surface;
+        visuals.extreme_bg_color = p.input_bg;
+        visuals.faint_bg_color = p.surface_alt;
+        visuals.override_text_color = Some(p.text);
+        visuals.hyperlink_color = p.accent;
+        visuals.window_stroke = egui::Stroke::new(1.0, p.border);
+        visuals.selection.bg_fill = p.accent.gamma_multiply(0.32);
+        visuals.selection.stroke = egui::Stroke::new(1.0, p.accent);
+        visuals.widgets.inactive.bg_fill = p.surface_alt;
+        visuals.widgets.inactive.weak_bg_fill = p.surface_alt;
+        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, p.text);
+        visuals.widgets.hovered.bg_fill = p.surface_hover;
+        visuals.widgets.hovered.weak_bg_fill = p.surface_hover;
+        visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, p.text);
+        visuals.widgets.active.bg_fill = p.accent.gamma_multiply(0.28);
+        visuals.widgets.active.weak_bg_fill = p.accent.gamma_multiply(0.28);
+        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, p.text);
+        visuals.widgets.open.bg_fill = p.surface_hover;
+        visuals.widgets.open.weak_bg_fill = p.surface_hover;
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, p.border);
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, p.border);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, p.border_strong);
         visuals
     }
 }
@@ -143,14 +148,6 @@ fn truncation_note(shown: usize, total: usize) -> String {
         "en" => format!("Showing first {shown} of {total} conversations"),
         "ja" => format!("{total} 件中最初の {shown} 件を表示"),
         _ => format!("显示前 {shown} 个会话（共 {total} 个）"),
-    }
-}
-
-fn direction_received() -> String {
-    match i18n::get_lang() {
-        "en" => "Received".to_string(),
-        "ja" => "受信".to_string(),
-        _ => "收到".to_string(),
     }
 }
 
@@ -366,9 +363,7 @@ struct NativeApp {
     theme: ThemeChoice,
     ui_scale: f64,
     scroll_top: bool,
-    started: Instant,
-    first_frame_logged: bool,
-    frames: u64,
+    frame_activity: Arc<AtomicU64>,
     last_error: Option<String>,
     page: Page,
     add: AddPhoneState,
@@ -385,6 +380,7 @@ struct NativeApp {
     tray_signature: String,
     tray_events: Arc<std::sync::Mutex<Vec<String>>>,
     start_hidden_pending: bool,
+    appearance_open: bool,
 }
 
 impl NativeApp {
@@ -392,11 +388,37 @@ impl NativeApp {
         cc: &eframe::CreationContext<'_>,
         controller: Arc<Controller>,
         rx: Receiver<AppEvent>,
-        started: Instant,
         toast_queue: ToastQueue,
     ) -> Self {
         let tray_events: Arc<std::sync::Mutex<Vec<String>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
+        let frame_activity = Arc::new(AtomicU64::new(0));
+        #[cfg(windows)]
+        {
+            let activity = frame_activity.clone();
+            std::thread::spawn(move || {
+                let mut last = 0u64;
+                let mut stable = 0u8;
+                loop {
+                    std::thread::sleep(Duration::from_millis(250));
+                    let now = activity.load(Ordering::Relaxed);
+                    if now > 0 && now == last {
+                        stable += 1;
+                        if stable >= 6 {
+                            crate::controller::trim_working_set();
+                            // Startup is not the only quiet moment: deferred
+                            // update checks can allocate after the first paint.
+                            // Keep returning idle pages; any user interaction
+                            // bumps the frame counter and resets this window.
+                            stable = 0;
+                        }
+                    } else {
+                        last = now;
+                        stable = 0;
+                    }
+                }
+            });
+        }
         {
             let queue = tray_events.clone();
             let repaint_ctx = cc.egui_ctx.clone();
@@ -441,9 +463,7 @@ impl NativeApp {
             theme: ThemeChoice::Dark,
             ui_scale: 1.1,
             scroll_top: true,
-            started,
-            first_frame_logged: false,
-            frames: 0,
+            frame_activity,
             last_error: None,
             page: Page::Main,
             add: AddPhoneState::default(),
@@ -460,6 +480,7 @@ impl NativeApp {
             tray_signature: String::new(),
             tray_events,
             start_hidden_pending: false,
+            appearance_open: false,
         };
         app.reload();
         cc.egui_ctx.set_visuals(app.theme.visuals());
@@ -898,7 +919,11 @@ impl NativeApp {
                 }
                 self.reload();
             }
-            UiAction::Reload => self.reload(),
+            UiAction::Reload => {
+                // Also used to cancel the "clear local cache" confirmation.
+                self.confirm_clear = false;
+                self.reload();
+            }
             UiAction::OpenSettings => self.page = Page::Settings,
             UiAction::OpenDevices => self.page = Page::Devices,
             UiAction::OpenAbout => self.page = Page::About,
@@ -1073,710 +1098,6 @@ impl NativeApp {
             ctx.set_pixels_per_point(self.ui_scale as f32);
         }
     }
-
-    fn header(&self, ui: &mut egui::Ui, action: &mut Option<UiAction>) {
-        let version = self
-            .snapshot
-            .pointer("/app/version")
-            .and_then(Value::as_str)
-            .unwrap_or(env!("CARGO_PKG_VERSION"));
-        egui::Panel::top("native-header")
-            .exact_size(46.0)
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(WINDOW_TITLE).strong().size(17.0));
-                    ui.label(RichText::new(format!("v{version}")).weak().size(12.0));
-                    ui.separator();
-                    let sync = &self.snapshot["sync"];
-                    if sync["running"].as_bool().unwrap_or(false) {
-                        ui.spinner();
-                        ui.label(tr("同步中…"));
-                    } else {
-                        let last_at = sync["lastAt"].as_i64().unwrap_or(0);
-                        if last_at > 0 {
-                            ui.label(format!("{} {}", tr("上次同步"), short_time(last_at)));
-                        } else {
-                            ui.label(tr("尚未同步"));
-                        }
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        for theme in [
-                            ThemeChoice::Paper,
-                            ThemeChoice::Light,
-                            ThemeChoice::Dark,
-                        ] {
-                            if ui
-                                .selectable_label(self.theme == theme, i18n::t(theme.label(), &[]))
-                                .clicked()
-                            {
-                                *action = Some(UiAction::SetTheme(theme));
-                            }
-                        }
-                        ui.separator();
-                        if ui.small_button("+").clicked() {
-                            *action = Some(UiAction::SetScale(self.ui_scale + 0.05));
-                        }
-                        ui.label(format!("{:.0}%", self.ui_scale * 100.0));
-                        if ui.small_button("-").clicked() {
-                            *action = Some(UiAction::SetScale(self.ui_scale - 0.05));
-                        }
-                        ui.label(tr("界面缩放"));
-                        ui.separator();
-                        ui.label(tr("外观主题"));
-                    });
-                });
-            });
-    }
-
-    fn sidebar(&self, ui: &mut egui::Ui, action: &mut Option<UiAction>) {
-        egui::Panel::left("native-sidebar")
-            .exact_size(230.0)
-            .show(ui, |ui| {
-                ui.add_space(8.0);
-                ui.label(RichText::new(tr("视图")).strong());
-                for mode in ViewMode::ALL_MODES {
-                    let label = format!(
-                        "{}  {}",
-                        i18n::t(mode_label(mode), &[]),
-                        self.counts.for_mode(mode)
-                    );
-                    if ui.selectable_label(self.filter.mode == mode, label).clicked() {
-                        *action = Some(UiAction::SetMode(mode));
-                    }
-                }
-                ui.separator();
-                ui.label(RichText::new(tr("设备")).strong());
-                if ui
-                    .selectable_label(self.filter.phone_id.is_none(), tr("全部设备"))
-                    .clicked()
-                {
-                    *action = Some(UiAction::SetPhone(None));
-                }
-                for (id, name) in phone_entries(&self.snapshot) {
-                    let selected = self.filter.phone_id.as_deref() == Some(id.as_str());
-                    if ui.selectable_label(selected, name).clicked() {
-                        *action = Some(UiAction::SetPhone(Some(id)));
-                    }
-                }
-                ui.separator();
-                ui.label(RichText::new(tl("SIM 卡", "SIM cards", "SIM カード")).strong());
-                if ui
-                    .selectable_label(self.filter.sim.is_none(), tr("全部卡"))
-                    .clicked()
-                {
-                    *action = Some(UiAction::SetSim(None));
-                }
-                for sim in &self.sims {
-                    let selected = self.filter.sim.as_deref() == Some(sim.key.as_str());
-                    if ui.selectable_label(selected, sim_label(sim)).clicked() {
-                        *action = Some(UiAction::SetSim(Some(sim.key.clone())));
-                    }
-                }
-                ui.separator();
-                if ui.button(tl("刷新", "Refresh", "更新")).clicked() {
-                    *action = Some(UiAction::Reload);
-                }
-                if ui.button(tr("立即同步全部")).clicked() {
-                    *action = Some(UiAction::SyncAll);
-                }
-                ui.separator();
-                if ui.button(tr("设置")).clicked() {
-                    *action = Some(UiAction::OpenSettings);
-                }
-                if ui.button(tr("设备")).clicked() {
-                    *action = Some(UiAction::OpenDevices);
-                }
-                if ui.button(tr("关于")).clicked() {
-                    *action = Some(UiAction::OpenAbout);
-                }
-                if ui.button(tr("配对手机")).clicked() {
-                    *action = Some(UiAction::OpenAddPhone);
-                }
-                if let Some(error) = &self.last_error {
-                    ui.colored_label(Color32::from_rgb(220, 80, 80), error);
-                }
-            });
-    }
-
-    fn central(&mut self, ui: &mut egui::Ui, action: &mut Option<UiAction>) {
-        if let Some(address) = self.filter.address.clone() {
-            self.detail_ui(ui, &address, action);
-        } else {
-            self.conversation_list_ui(ui, action);
-        }
-    }
-
-    fn conversation_list_ui(&mut self, ui: &mut egui::Ui, action: &mut Option<UiAction>) {
-        ui.horizontal(|ui| {
-            ui.label("🔍");
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.query_text)
-                    .hint_text(tr("搜索号码或内容"))
-                    .desired_width(300.0),
-            );
-            if response.changed() {
-                *action = Some(UiAction::SetQuery(self.query_text.trim().to_string()));
-            }
-            if !self.query_text.is_empty() && ui.button(tl("清空", "Clear", "クリア")).clicked() {
-                self.query_text.clear();
-                *action = Some(UiAction::SetQuery(String::new()));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(conversation_counts(
-                    self.conversation_total,
-                    self.counts.for_mode(self.filter.mode),
-                ));
-            });
-        });
-        ui.separator();
-
-        if self.conversation_total == 0 {
-            ui.centered_and_justified(|ui| {
-                ui.label(tr("没有匹配的短信"));
-            });
-            return;
-        }
-
-        let rows = self.conversations.clone();
-        let count = rows.len().min(self.conversation_total);
-        let mut scroll = egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .max_height(ui.available_height());
-        if self.scroll_top {
-            scroll = scroll.vertical_scroll_offset(0.0);
-        }
-        scroll.show_rows(ui, CONVERSATION_ROW_HEIGHT, count, |ui, range| {
-            for index in range {
-                let row = &rows[index];
-                let block = if row.unread > 0 {
-                    format!("● {}   {}", row.unread, row.address)
-                } else {
-                    row.address.clone()
-                };
-                let text = format!(
-                    "{}   ·   {}\n{}",
-                    block,
-                    short_time(row.last_date),
-                    preview(&row.last_body, 56)
-                );
-                let clicked = ui
-                    .add_sized(
-                        [ui.available_width(), CONVERSATION_ROW_HEIGHT],
-                        egui::Button::new(RichText::new(text).size(13.0)).frame(false),
-                    )
-                    .clicked();
-                if clicked {
-                    *action = Some(UiAction::OpenConversation(row.address.clone()));
-                }
-            }
-        });
-        self.scroll_top = false;
-
-        if self.conversation_total > rows.len() {
-            ui.label(truncation_note(rows.len(), self.conversation_total));
-        }
-    }
-
-    fn detail_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        address: &str,
-        action: &mut Option<UiAction>,
-    ) {
-        ui.horizontal(|ui| {
-            if ui.button(tl("← 返回会话", "← Back to conversations", "← 会話一覧")).clicked() {
-                *action = Some(UiAction::BackToList);
-            }
-            ui.separator();
-            ui.label(RichText::new(address).strong().size(16.0));
-            let n = self.detail_total.to_string();
-            ui.label(i18n::t("{n} 条", &[("n", &n)]));
-        });
-        ui.separator();
-
-        if self.detail_total == 0 {
-            ui.centered_and_justified(|ui| {
-                ui.label(tr("没有匹配的短信"));
-            });
-            return;
-        }
-
-        let controller = self.controller.clone();
-        let filter = self.filter.clone();
-        let scroll = egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .max_height(ui.available_height())
-            .id_salt("native-message-detail")
-            .stick_to_bottom(true);
-        let total = self.detail_total;
-        scroll.show_rows(ui, MESSAGE_ROW_HEIGHT, total, |ui, range| {
-            // query_page is newest-first; render the thread oldest-first like the
-            // old Electron client, opening at the bottom (newest message).
-            // One extra row gives the day-boundary check its previous message.
-            let page = controller.query_page(&filter, total - range.end, range.len() + 1);
-            let mut rows: Vec<&Value> = page.rows.iter().rev().collect();
-            let mut previous_day = None;
-            if range.start > 0 && rows.len() > range.len() {
-                if let Some(older) = rows.first() {
-                    previous_day = Some(day_key(
-                        older.get("date").and_then(Value::as_i64).unwrap_or(0),
-                    ));
-                }
-                rows.remove(0);
-            }
-            for row in rows {
-                let direction = if row.get("type").and_then(Value::as_str) == Some("sent") {
-                    tr("已发送")
-                } else {
-                    direction_received()
-                };
-                let date = row.get("date").and_then(Value::as_i64).unwrap_or(0);
-                let body = row.get("body").and_then(Value::as_str).unwrap_or("");
-                let today = day_key(date);
-                let day_header = if previous_day == Some(today) {
-                    String::new()
-                } else {
-                    format!("── {} ──\n", day_label(date))
-                };
-                let text = format!(
-                    "{day_header}{direction} · {}\n{}",
-                    short_time(date),
-                    preview(body, 120)
-                );
-                ui.add_sized(
-                    [ui.available_width(), MESSAGE_ROW_HEIGHT],
-                    egui::Button::new(RichText::new(text).size(13.0)).frame(false),
-                );
-                previous_day = Some(today);
-            }
-        });
-        self.scroll_top = false;
-    }
-
-    fn subpage_bar(&self, ui: &mut egui::Ui, title: &str, action: &mut Option<UiAction>) {
-        egui::Panel::top("native-subpage-bar")
-            .exact_size(46.0)
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    if ui.button(tl("← 返回", "← Back", "← 戻る")).clicked() {
-                        *action = Some(UiAction::BackToMain);
-                    }
-                    ui.separator();
-                    ui.label(RichText::new(title).strong().size(17.0));
-                });
-            });
-    }
-
-    fn settings_page(&mut self, ui: &mut egui::Ui, action: &mut Option<UiAction>) {
-        self.subpage_bar(ui, &tr("设置"), action);
-        let settings = self.snapshot["settings"].clone();
-        let theme = self.theme;
-        let ui_scale = self.ui_scale;
-        let lang = settings
-            .get("lang")
-            .and_then(Value::as_str)
-            .unwrap_or("auto")
-            .to_string();
-        let total = self.snapshot["stats"]["total"].as_u64().unwrap_or(0);
-        let data_dir = self.snapshot["app"]["dataDir"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
-        let confirm_clear = self.confirm_clear;
-
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.heading(tr("外观主题"));
-                ui.horizontal(|ui| {
-                    for choice in ThemeChoice::ALL {
-                        if ui
-                            .selectable_label(theme == choice, i18n::t(choice.label(), &[]))
-                            .clicked()
-                        {
-                            *action = Some(UiAction::SetTheme(choice));
-                        }
-                    }
-                });
-
-                ui.add_space(12.0);
-                ui.heading(tr("语言"));
-                ui.horizontal(|ui| {
-                    for (value, label) in [
-                        ("auto", "自动"),
-                        ("zh", "简体中文"),
-                        ("en", "English"),
-                        ("ja", "日本語"),
-                    ] {
-                        if ui.selectable_label(lang == value, label).clicked() {
-                            *action = Some(UiAction::SetLanguage(value.to_string()));
-                        }
-                    }
-                });
-
-                ui.add_space(12.0);
-                ui.heading(tr("界面缩放"));
-                ui.horizontal(|ui| {
-                    if ui.button("−").clicked() {
-                        *action = Some(UiAction::SetScale(ui_scale - 0.05));
-                    }
-                    ui.label(format!("{:.0}%", ui_scale * 100.0));
-                    if ui.button("+").clicked() {
-                        *action = Some(UiAction::SetScale(ui_scale + 0.05));
-                    }
-                });
-
-                ui.add_space(12.0);
-                for (key, label) in [
-                    ("autoStart", "开机自动启动"),
-                    ("startHidden", "启动后最小化"),
-                    ("closeToTray", "关闭窗口时最小化到托盘"),
-                    ("syncOnStart", "启动时自动同步"),
-                    ("notifyNew", "新短信桌面通知"),
-                ] {
-                    let mut value = settings
-                        .get(key)
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    if ui.checkbox(&mut value, tr(label)).changed() {
-                        *action = Some(UiAction::SetSettingBool(key, value));
-                    }
-                }
-
-                ui.add_space(12.0);
-                ui.heading(tr("定时同步"));
-                ui.horizontal_wrapped(|ui| {
-                    let current = settings
-                        .get("syncIntervalMin")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(15.0);
-                    for value in [
-                        0.0_f64,
-                        5.0 / 60.0,
-                        10.0 / 60.0,
-                        30.0 / 60.0,
-                        1.0,
-                        5.0,
-                        15.0,
-                        30.0,
-                        60.0,
-                    ] {
-                        let label = if value <= 0.0 {
-                            tr("关闭定时同步")
-                        } else if value < 1.0 {
-                            let n = (value * 60.0).round() as i64;
-                            let n = n.to_string();
-                            i18n::t("每 {n} 秒自动同步", &[("n", &n)])
-                        } else {
-                            let n = value.round() as i64;
-                            let n = n.to_string();
-                            i18n::t("每 {n} 分钟自动同步", &[("n", &n)])
-                        };
-                        if ui.selectable_label((current - value).abs() < 1e-6, label).clicked() {
-                            *action = Some(UiAction::SetSettingNumber("syncIntervalMin", value));
-                        }
-                    }
-                });
-
-                ui.add_space(8.0);
-                ui.label(tr("每次同步回溯"));
-                ui.horizontal(|ui| {
-                    let current = settings
-                        .get("pullDays")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(30.0);
-                    for day in [1.0, 3.0, 7.0, 30.0] {
-                        let label = i18n::t(
-                            match day as i64 {
-                                1 => "1 天",
-                                3 => "3 天",
-                                7 => "7 天",
-                                _ => "30 天",
-                            },
-                            &[],
-                        );
-                        if ui.selectable_label((current - day).abs() < 1e-6, label).clicked() {
-                            *action = Some(UiAction::SetSettingNumber("pullDays", day));
-                        }
-                    }
-                });
-                ui.label(tr("从手机读取最近多少天的短信（手机端上限 30 天）"));
-
-                ui.add_space(8.0);
-                ui.label(tr("本地保留"));
-                ui.horizontal(|ui| {
-                    let current = settings
-                        .get("keepDays")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    for (day, label) in [
-                        (0.0, tl("永久", "Forever", "無期限")),
-                        (30.0, i18n::t("30 天", &[])),
-                        (90.0, i18n::t("90 天", &[])),
-                        (365.0, tl("365 天", "365 days", "365日")),
-                    ] {
-                        if ui
-                            .selectable_label((current - day).abs() < 1e-6, label)
-                            .clicked()
-                        {
-                            *action = Some(UiAction::SetSettingNumber("keepDays", day));
-                        }
-                    }
-                });
-
-                ui.add_space(16.0);
-                ui.separator();
-                let n = total.to_string();
-                ui.label(i18n::t(
-                    "本地消息 {n} 条 · 数据目录 {dir}",
-                    &[("n", &n), ("dir", &data_dir)],
-                ));
-                ui.horizontal(|ui| {
-                    if ui.button(tr("数据目录")).clicked() {
-                        *action = Some(UiAction::OpenDataDir);
-                    }
-                    if ui
-                        .button(tl("查看配置文件", "View config file", "設定ファイルを表示"))
-                        .clicked()
-                    {
-                        *action = Some(UiAction::RevealConfig);
-                    }
-                    if ui.button(tr("导出 CSV")).clicked() {
-                        *action = Some(UiAction::ExportCsv);
-                    }
-                    if ui.button(tr("清空本地缓存")).clicked() {
-                        *action = Some(UiAction::ClearMessages);
-                    }
-                });
-                if confirm_clear {
-                    ui.horizontal(|ui| {
-                        ui.label(tl(
-                            "确定要清空本地缓存吗？",
-                            "Clear the local cache?",
-                            "ローカルキャッシュを消去しますか？",
-                        ));
-                        if ui.button(tr("确认")).clicked() {
-                            *action = Some(UiAction::ConfirmClear);
-                        }
-                        if ui.button(tr("取消")).clicked() {
-                            *action = Some(UiAction::Reload);
-                        }
-                    });
-                }
-            });
-        });
-    }
-
-    fn devices_page(&mut self, ui: &mut egui::Ui, action: &mut Option<UiAction>) {
-        self.subpage_bar(ui, &tr("设备"), action);
-        let phones = self.snapshot["phones"].clone();
-        let rename_id = self.rename_id.clone();
-        let confirm_delete = self.confirm_delete.clone();
-        let mut rename_text = self.rename_text.clone();
-        let mut manual_add = false;
-
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.heading(tr("设备"));
-                    if ui.button(tr("配对手机")).clicked() {
-                        manual_add = true;
-                    }
-                });
-                let list = phones.as_array().cloned().unwrap_or_default();
-                if list.is_empty() {
-                    ui.label(tl("还没有配对手机", "No phone paired yet", "まだ携帯電話がペアリングされていません"));
-                }
-                for phone in &list {
-                    let id = phone["id"].as_str().unwrap_or("").to_string();
-                    let name = phone["name"].as_str().unwrap_or("").to_string();
-                    let url = phone["url"].as_str().unwrap_or("").to_string();
-                    ui.group(|ui| {
-                        if rename_id.as_deref() == Some(id.as_str()) {
-                            ui.horizontal(|ui| {
-                                ui.text_edit_singleline(&mut rename_text);
-                                if ui.button(tl("保存", "Save", "保存")).clicked() {
-                                    *action = Some(UiAction::RenameCommit);
-                                }
-                                if ui.button(tr("取消")).clicked() {
-                                    *action = Some(UiAction::RenameCancel);
-                                }
-                            });
-                        } else {
-                            ui.label(RichText::new(&name).strong().size(16.0));
-                        }
-                        ui.label(&url);
-                        if let Some(error) = phone["lastError"].as_str() {
-                            if !error.is_empty() {
-                                ui.colored_label(Color32::from_rgb(220, 80, 80), error);
-                            }
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.button(tr("立即同步")).clicked() {
-                                *action = Some(UiAction::SyncPhone(id.clone()));
-                            }
-                            if ui.button(tr("重命名")).clicked() {
-                                *action = Some(UiAction::RenameStart(id.clone()));
-                            }
-                            if ui.button(tr("测试连接")).clicked() {
-                                *action = Some(UiAction::HealthCheck(id.clone()));
-                            }
-                            if ui.button(tr("重新配对")).clicked() {
-                                *action = Some(UiAction::StartRepair(id.clone()));
-                            }
-                            if ui.button(tr("删除这台手机")).clicked() {
-                                *action = Some(UiAction::DeletePhone(id.clone()));
-                            }
-                        });
-                        if confirm_delete.as_deref() == Some(id.as_str()) {
-                            ui.horizontal(|ui| {
-                                ui.label(tl(
-                                    "确认删除这台手机？",
-                                    "Remove this phone?",
-                                    "この携帯電話を削除しますか？",
-                                ));
-                                if ui.button(tr("确认")).clicked() {
-                                    *action = Some(UiAction::ConfirmDelete);
-                                }
-                                if ui.button(tr("取消")).clicked() {
-                                    *action = Some(UiAction::CancelDelete);
-                                }
-                            });
-                        }
-                    });
-                }
-            });
-        });
-        self.rename_text = rename_text;
-        if manual_add {
-            self.reset_add();
-            self.page = Page::AddPhone;
-        }
-    }
-
-    fn add_phone_page(&mut self, ui: &mut egui::Ui, action: &mut Option<UiAction>) {
-        let repairing = self.add.repairing.is_some();
-        let title = if repairing { tr("重新配对") } else { tr("配对手机") };
-        self.subpage_bar(ui, &title, action);
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if !repairing {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .selectable_label(self.add.tab == AddTab::Code, tr("配对码"))
-                            .clicked()
-                        {
-                            *action = Some(UiAction::SetAddTab(AddTab::Code));
-                        }
-                        if ui
-                            .selectable_label(self.add.tab == AddTab::Import, tr("已有凭据"))
-                            .clicked()
-                        {
-                            *action = Some(UiAction::SetAddTab(AddTab::Import));
-                        }
-                    });
-                }
-                ui.horizontal(|ui| {
-                    ui.label(tl("名称", "Name", "名前"));
-                    ui.add(egui::TextEdit::singleline(&mut self.add.name).desired_width(320.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tl("地址", "Address", "アドレス"));
-                    ui.add(egui::TextEdit::singleline(&mut self.add.url).desired_width(420.0));
-                });
-                match self.add.tab {
-                    AddTab::Code => {
-                        ui.label(tr("6 位配对码（5 分钟内有效）"));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.add.code).desired_width(180.0),
-                        );
-                    }
-                    AddTab::Import => {
-                        ui.horizontal(|ui| {
-                            ui.label("client_id");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.add.client_id)
-                                    .desired_width(320.0),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("token");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.add.token)
-                                    .desired_width(420.0),
-                            );
-                        });
-                    }
-                }
-                ui.horizontal(|ui| {
-                    if ui.button(tr("测试连接")).clicked() {
-                        *action = Some(UiAction::ProbeAddPhone);
-                    }
-                    let submit = if repairing {
-                        tr("配对并同步")
-                    } else if self.add.tab == AddTab::Code {
-                        tr("配对并同步")
-                    } else {
-                        tr("导入并同步")
-                    };
-                    if ui.button(submit).clicked() {
-                        *action = Some(UiAction::SubmitAddPhone);
-                    }
-                });
-                if let Some((ok, hint)) = &self.add.hint {
-                    let color = if *ok {
-                        Color32::from_rgb(48, 160, 90)
-                    } else {
-                        Color32::from_rgb(220, 80, 80)
-                    };
-                    ui.colored_label(color, hint);
-                }
-            });
-        });
-    }
-
-    fn about_page(&mut self, ui: &mut egui::Ui, action: &mut Option<UiAction>) {
-        self.subpage_bar(ui, &tr("关于"), action);
-        let version = self
-            .snapshot
-            .pointer("/app/version")
-            .and_then(Value::as_str)
-            .unwrap_or(env!("CARGO_PKG_VERSION"))
-            .to_string();
-        let update = self.snapshot["app"]["update"].clone();
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading(WINDOW_TITLE);
-            ui.label(format!("v{version}"));
-            ui.add_space(12.0);
-            ui.label(tl(
-                "Windows SMS Bridge 是 Android SMS Bridge 的原生 Windows 客户端。",
-                "Windows SMS Bridge is the native Windows client for Android SMS Bridge.",
-                "Windows SMS Bridge は Android SMS Bridge のネイティブ Windows クライアントです。",
-            ));
-            ui.label(tl(
-                "短信在本机处理，数据目录位于 %APPDATA%\\Windows SMS Bridge。",
-                "Messages are processed locally. The data folder is %APPDATA%\\Windows SMS Bridge.",
-                "メッセージはこの PC 上で処理されます。データフォルダーは %APPDATA%\\Windows SMS Bridge です。",
-            ));
-            ui.add_space(12.0);
-            if ui.button(tl("检查更新", "Check for updates", "アップデートを確認")).clicked() {
-                *action = Some(UiAction::CheckUpdate);
-            }
-            if update["available"].as_bool().unwrap_or(false) {
-                let v = update["version"].as_str().unwrap_or("");
-                ui.label(i18n::t("发现新版本 {v}", &[("v", v)]));
-                if let Some(notes) = update["notes"].as_str() {
-                    ui.label(notes);
-                }
-                if ui.button(i18n::t("更新到 {v}", &[("v", v)])).clicked() {
-                    *action = Some(UiAction::ApplyUpdate);
-                }
-            }
-            if update["checking"].as_bool().unwrap_or(false) {
-                ui.spinner();
-                ui.label(tl("正在检查更新…", "Checking for updates…", "アップデートを確認中…"));
-            }
-        });
-    }
 }
 
 fn tray_tooltip(snapshot: &Value) -> String {
@@ -1941,38 +1262,73 @@ impl eframe::App for NativeApp {
                 self.controller.quit();
             }
         }
-        self.frames += 1;
-        if !self.first_frame_logged {
-            self.first_frame_logged = true;
-            println!("PROBE first_frame_ms={}", self.started.elapsed().as_millis());
-        }
+        self.frame_activity.fetch_add(1, Ordering::Relaxed);
         self.drain_events(&ctx);
         self.drain_tray_events();
         self.tick_toasts();
 
         let mut action: Option<UiAction> = None;
         if let Some((ok, text)) = self.notice.clone() {
-            egui::Panel::bottom("native-notice-bar").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let color = if ok {
-                        Color32::from_rgb(48, 160, 90)
-                    } else {
-                        Color32::from_rgb(220, 80, 80)
-                    };
-                    ui.colored_label(color, text);
-                    if ui.button("×").clicked() {
-                        action = Some(UiAction::DismissNotice);
-                    }
+            let p = self.theme.palette();
+            let color = if ok { p.ok } else { p.danger };
+            egui::Panel::bottom("native-notice-bar")
+                .frame(
+                    egui::Frame::new()
+                        .fill(if ok { p.ok_soft } else { p.danger_soft })
+                        .inner_margin(egui::Margin::symmetric(16, 8)),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(egui::Vec2::new(16.0, 18.0), egui::Sense::hover());
+                        design::paint_icon(
+                            ui.painter(),
+                            egui::Rect::from_center_size(
+                                icon_rect.center(),
+                                egui::Vec2::splat(16.0),
+                            ),
+                            if ok { design::Icon::Check } else { design::Icon::Warn },
+                            color,
+                            1.5,
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&text).size(12.5).color(color),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Wrap),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let close_tip = tl("关闭", "Close", "閉じる");
+                            if design::icon_button_size(
+                                ui,
+                                &p,
+                                design::Icon::Close,
+                                24.0,
+                                &close_tip,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                action = Some(UiAction::DismissNotice);
+                            }
+                        });
+                    });
                 });
-            });
+        }
+        if !matches!(self.page, Page::Main) {
+            self.appearance_open = false;
         }
         match self.page {
             Page::Main => {
                 self.header(ui, &mut action);
                 self.sidebar(ui, &mut action);
-                egui::CentralPanel::default().show(ui, |ui| {
-                    self.central(ui, &mut action);
-                });
+                let background = self.theme.palette().bg;
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(background))
+                    .show(ui, |ui| {
+                        self.central(ui, &mut action);
+                    });
             }
             Page::Settings => self.settings_page(ui, &mut action),
             Page::Devices => self.devices_page(ui, &mut action),
@@ -2112,7 +1468,6 @@ impl Platform for DesktopPlatform {
 
 /// Entry point for the native main window.
 pub fn run() -> eframe::Result<()> {
-    let started = Instant::now();
     let _single_instance = match crate::platform_win::acquire_single_instance() {
         Some(guard) => guard,
         None => {
@@ -2262,7 +1617,6 @@ pub fn run() -> eframe::Result<()> {
                 cc,
                 controller,
                 rx,
-                started,
                 toast_queue.clone(),
             );
             app.start_hidden_pending = start_hidden;
