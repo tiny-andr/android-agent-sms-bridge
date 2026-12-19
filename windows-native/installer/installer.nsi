@@ -7,7 +7,7 @@ SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "2.2.3"
+  !define VERSION "2.2.4"
 !endif
 !ifndef SOURCE_EXE
   !error "SOURCE_EXE must be defined"
