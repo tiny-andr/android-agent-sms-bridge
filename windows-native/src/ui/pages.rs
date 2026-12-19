@@ -2,11 +2,72 @@
 //! controller/query API as before; only presentation changed.
 
 use super::design::{self, ButtonKind, Icon, Palette};
+use super::motion;
 use super::*;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     self, Align, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
+use std::collections::HashMap;
+
+/// Sliding selection pill state for one sidebar group (views, devices, SIMs).
+pub(super) struct SidebarPill {
+    key: String,
+    from_y: f32,
+    to_y: f32,
+    started_at: f64,
+}
+
+impl SidebarPill {
+    fn new(key: &str, y: f32) -> Self {
+        Self {
+            key: key.to_string(),
+            from_y: y,
+            to_y: y,
+            started_at: f64::NEG_INFINITY,
+        }
+    }
+
+    fn progress(&self, now: f64, duration: f32) -> f32 {
+        if duration <= 0.0 || self.started_at <= -1.0e8 {
+            return 1.0;
+        }
+        motion::ease_out(((now - self.started_at) as f32 / duration).clamp(0.0, 1.0))
+    }
+
+    fn value_at(&self, now: f64, duration: f32) -> f32 {
+        motion::mix(self.from_y, self.to_y, self.progress(now, duration))
+    }
+
+    /// Follows `key`'s row at `target_y`: glides when the selection moves to
+    /// another row, and snaps when the same row merely scrolled or resized.
+    /// Returns `(top_y, still_animating)`.
+    fn follow(&mut self, key: &str, target_y: f32, now: f64, duration: f32) -> (f32, bool) {
+        if self.key != key {
+            let current = self.value_at(now, duration);
+            self.key.clear();
+            self.key.push_str(key);
+            self.from_y = current;
+            self.to_y = target_y;
+            self.started_at = now;
+        } else if duration <= 0.0 || (self.to_y - target_y).abs() > 0.01 {
+            self.from_y = target_y;
+            self.to_y = target_y;
+            self.started_at = f64::NEG_INFINITY;
+        }
+        let progress = self.progress(now, duration);
+        let y = motion::mix(self.from_y, self.to_y, progress);
+        (y, progress < 1.0)
+    }
+}
+
+/// Per-frame sidebar geometry: row rectangles keyed by selection key, plus
+/// the three animated pills.
+#[derive(Default)]
+pub(super) struct SidebarMotion {
+    rows: HashMap<String, Rect>,
+    pills: HashMap<&'static str, SidebarPill>,
+}
 
 const SIDEBAR_ROW_HEIGHT: f32 = 38.0;
 const SIDEBAR_ROW_HEIGHT_COMPACT: f32 = 40.0;
@@ -55,7 +116,7 @@ fn sidebar_panel(compact: bool) -> egui::Panel {
 
 impl NativeApp {
     pub(super) fn header(&mut self, ui: &mut Ui, action: &mut Option<UiAction>) {
-        let p = self.theme.palette();
+        let p = self.palette();
         let compact = design::compact_shell(ui.ctx().viewport_rect().width());
         let version = self
             .snapshot
@@ -196,7 +257,14 @@ impl NativeApp {
         if toggle_appearance {
             self.appearance_open = !self.appearance_open;
         }
-        if !self.appearance_open {
+        // Called every frame so the popover also animates out when closing.
+        let appear = ui.ctx().animate_bool_with_time_and_easing(
+            egui::Id::unique("native-appearance-motion"),
+            self.appearance_open,
+            motion::t(motion::BASE),
+            motion::ease_out,
+        );
+        if appear <= 0.001 {
             return;
         }
         let close = appearance_popover(
@@ -205,6 +273,8 @@ impl NativeApp {
             &p,
             self.theme,
             self.ui_scale,
+            appear,
+            self.appearance_open,
             action,
         );
         if close {
@@ -212,10 +282,23 @@ impl NativeApp {
         }
     }
 
-    pub(super) fn sidebar(&self, ui: &mut Ui, action: &mut Option<UiAction>) {
-        let p = self.theme.palette();
+    pub(super) fn sidebar(&mut self, ui: &mut Ui, action: &mut Option<UiAction>) {
+        let p = self.palette();
         let compact = design::compact_shell(ui.ctx().viewport_rect().width());
         let phones = phone_entries(&self.snapshot);
+        let mode_selected = format!("mode:{}", self.filter.mode.key());
+        let device_selected = self
+            .filter
+            .phone_id
+            .as_deref()
+            .map(|id| format!("phone:{id}"))
+            .unwrap_or_else(|| "phone:all".to_string());
+        let sim_selected = self
+            .filter
+            .sim
+            .as_deref()
+            .map(|key| format!("sim:{key}"))
+            .unwrap_or_else(|| "sim:all".to_string());
         let panel = sidebar_panel(compact)
             .frame(
                 egui::Frame::new()
@@ -237,11 +320,23 @@ impl NativeApp {
                         );
                         ui.painter().rect_filled(line, 0.0, p.border);
                         ui.add_space(6.0);
+                        let mut footer_rows = HashMap::new();
                         for (icon, label, nav_action) in [
                             (Icon::Settings, tr("设置"), UiAction::OpenSettings),
                             (Icon::Devices, tr("设备管理"), UiAction::OpenDevices),
                         ] {
-                            if sidebar_row(ui, &p, icon, &label, None, false, compact, &label) {
+                            if sidebar_row(
+                                ui,
+                                &p,
+                                icon,
+                                &label,
+                                None,
+                                false,
+                                compact,
+                                &label,
+                                None,
+                                &mut footer_rows,
+                            ) {
                                 *action = Some(nav_action);
                             }
                         }
@@ -279,11 +374,26 @@ impl NativeApp {
                         }
                     });
 
+                self.sidebar_motion.rows.clear();
                 egui::ScrollArea::vertical()
                     .id_salt("native-sidebar-body")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
+                        // Reserve the selection pills behind the rows: each
+                        // placeholder is filled in after the rows are laid out,
+                        // so the pill uses this frame's geometry while still
+                        // painting underneath the row content.
+                        let mut pill_slots: Vec<(egui::layers::ShapeIdx, &'static str, &str)> =
+                            Vec::new();
+                        for (group, key) in [
+                            ("mode", mode_selected.as_str()),
+                            ("device", device_selected.as_str()),
+                            ("sim", sim_selected.as_str()),
+                        ] {
+                            pill_slots.push((ui.painter().add(egui::Shape::Noop), group, key));
+                        }
+
                         if !compact {
                             sidebar_section_label(ui, &p, &tr("视图"));
                         }
@@ -291,6 +401,7 @@ impl NativeApp {
                             let label = i18n::t(mode_label(mode), &[]);
                             let count = self.counts.for_mode(mode).to_string();
                             let tip = format!("{label} · {count}");
+                            let key = format!("mode:{}", mode.key());
                             if sidebar_row(
                                 ui,
                                 &p,
@@ -300,6 +411,8 @@ impl NativeApp {
                                 self.filter.mode == mode,
                                 compact,
                                 &tip,
+                                Some(&key),
+                                &mut self.sidebar_motion.rows,
                             ) {
                                 *action = Some(UiAction::SetMode(mode));
                             }
@@ -321,13 +434,25 @@ impl NativeApp {
                             self.filter.phone_id.is_none(),
                             compact,
                             &all_devices,
+                            Some("phone:all"),
+                            &mut self.sidebar_motion.rows,
                         ) {
                             *action = Some(UiAction::SetPhone(None));
                         }
                         for (id, name) in &phones {
                             let selected = self.filter.phone_id.as_deref() == Some(id.as_str());
+                            let key = format!("phone:{id}");
                             if sidebar_row(
-                                ui, &p, Icon::Phone, name, None, selected, compact, name,
+                                ui,
+                                &p,
+                                Icon::Phone,
+                                name,
+                                None,
+                                selected,
+                                compact,
+                                name,
+                                Some(&key),
+                                &mut self.sidebar_motion.rows,
                             ) {
                                 *action = Some(UiAction::SetPhone(Some(id.clone())));
                             }
@@ -353,17 +478,56 @@ impl NativeApp {
                             self.filter.sim.is_none(),
                             compact,
                             &all_sims,
+                            Some("sim:all"),
+                            &mut self.sidebar_motion.rows,
                         ) {
                             *action = Some(UiAction::SetSim(None));
                         }
                         for sim in &self.sims {
                             let label = sim_label(sim);
                             let selected = self.filter.sim.as_deref() == Some(sim.key.as_str());
+                            let key = format!("sim:{}", sim.key);
                             if sidebar_row(
-                                ui, &p, Icon::Sim, &label, None, selected, compact, &label,
+                                ui,
+                                &p,
+                                Icon::Sim,
+                                &label,
+                                None,
+                                selected,
+                                compact,
+                                &label,
+                                Some(&key),
+                                &mut self.sidebar_motion.rows,
                             ) {
                                 *action = Some(UiAction::SetSim(Some(sim.key.clone())));
                             }
+                        }
+
+                        // Fill the reserved pill slots with the current
+                        // selection rectangles, gliding between rows.
+                        let now = ui.ctx().input(|i| i.time);
+                        let duration = motion::t(motion::BASE);
+                        for (slot, group, key) in pill_slots {
+                            let Some(target) =
+                                self.sidebar_motion.rows.get(key).copied()
+                            else {
+                                continue;
+                            };
+                            let pill = self
+                                .sidebar_motion
+                                .pills
+                                .entry(group)
+                                .or_insert_with(|| SidebarPill::new(key, target.top()));
+                            let (y, animating) = pill.follow(key, target.top(), now, duration);
+                            if animating {
+                                ui.ctx().request_repaint();
+                            }
+                            let pill_rect =
+                                Rect::from_min_size(Pos2::new(target.left(), y), target.size());
+                            ui.painter().set(
+                                slot,
+                                egui::Shape::rect_filled(pill_rect, 10.0, p.accent_soft),
+                            );
                         }
                     });
             });
@@ -379,11 +543,16 @@ impl NativeApp {
         );
     }
 
-    pub(super) fn central(&mut self, ui: &mut Ui, action: &mut Option<UiAction>) {
+    pub(super) fn central(
+        &mut self,
+        ui: &mut Ui,
+        action: &mut Option<UiAction>,
+        from_dx: f32,
+    ) {
         if let Some(address) = self.filter.address.clone() {
             self.detail_ui(ui, &address, action);
         } else {
-            self.conversation_list_ui(ui, action);
+            self.conversation_list_ui(ui, action, from_dx);
         }
     }
 
@@ -391,8 +560,9 @@ impl NativeApp {
         &mut self,
         ui: &mut Ui,
         action: &mut Option<UiAction>,
+        from_dx: f32,
     ) {
-        let p = self.theme.palette();
+        let p = self.palette();
         let available = ui.available_width();
         let selected_range = self.filter.date_range;
         let range_open = self.date_range_open;
@@ -417,6 +587,12 @@ impl NativeApp {
             .clamp(180.0, 420.0);
         let mut toggle_date_range = false;
         let mut date_anchor = None;
+        let range_motion = ui.ctx().animate_bool_with_time_and_easing(
+            egui::Id::unique("native-date-range-motion"),
+            range_open,
+            motion::t(motion::BASE),
+            motion::ease_out,
+        );
 
         let bar = ui.allocate_ui_with_layout(
             Vec2::new(available, 64.0),
@@ -432,7 +608,14 @@ impl NativeApp {
                     *action = Some(UiAction::SetQuery(String::new()));
                 }
                 ui.add_space(range_gap);
-                let picker = date_range_button(ui, &p, selected_range, range_open, range_width);
+                let picker = date_range_button(
+                    ui,
+                    &p,
+                    selected_range,
+                    range_open,
+                    range_width,
+                    range_motion,
+                );
                 date_anchor = Some(picker.rect);
                 if picker.clicked() {
                     toggle_date_range = true;
@@ -458,9 +641,17 @@ impl NativeApp {
         if toggle_date_range {
             self.date_range_open = !self.date_range_open;
         }
-        if self.date_range_open {
+        if range_motion > 0.001 {
             if let Some(anchor) = date_anchor {
-                if date_range_popover(ui.ctx(), anchor, &p, selected_range, action) {
+                if date_range_popover(
+                    ui.ctx(),
+                    anchor,
+                    &p,
+                    selected_range,
+                    range_motion,
+                    self.date_range_open,
+                    action,
+                ) {
                     self.date_range_open = false;
                 }
             }
@@ -512,14 +703,34 @@ impl NativeApp {
         if self.scroll_top {
             scroll = scroll.vertical_scroll_offset(0.0);
         }
+        let arrived_at = self.central_started_at;
         scroll.show_rows(ui, CONVERSATION_ROW_HEIGHT, count, |ui, range| {
-            for index in range {
+            let now = ui.ctx().input(|i| i.time);
+            let duration = motion::t(motion::SLOW);
+            for index in range.clone() {
                 let row = &rows[index];
                 let (rect, response) = ui.allocate_exact_size(
                     Vec2::new(ui.available_width(), CONVERSATION_ROW_HEIGHT),
                     Sense::click(),
                 );
-                paint_conversation_row(ui, &p, row, rect, response.hovered());
+                let hover = ui.ctx().animate_bool_with_time_and_easing(
+                    response.id.with("hover"),
+                    response.hovered(),
+                    motion::t(motion::FAST),
+                    motion::ease_out,
+                );
+                let order = index.saturating_sub(range.start);
+                let arrive =
+                    motion::item_eased(now, arrived_at, duration, order, motion::ease_out_quint);
+                paint_conversation_row(
+                    ui,
+                    &p,
+                    row,
+                    rect,
+                    hover,
+                    from_dx * (1.0 - arrive),
+                    arrive,
+                );
                 let clicked = response.clicked();
                 let _ = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if clicked {
@@ -536,7 +747,7 @@ impl NativeApp {
         address: &str,
         action: &mut Option<UiAction>,
     ) {
-        let p = self.theme.palette();
+        let p = self.palette();
         let bar = ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), 68.0),
             Layout::left_to_right(Align::Center),
@@ -619,6 +830,7 @@ impl NativeApp {
             ui.memory_mut(|memory| memory.surrender_focus(ui.id()));
         }
         let mut pending: Option<UiAction> = None;
+        let arrived_at = self.central_started_at;
         let mut scroll = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .max_height(ui.available_height())
@@ -704,6 +916,8 @@ impl NativeApp {
             let top = ui.max_rect().top() + start_y;
             let bottom = top + placed.iter().map(|item| item.height).sum::<f32>();
             let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=bottom);
+            let now = ui.ctx().input(|i| i.time);
+            let arrive_duration = motion::t(motion::SLOW);
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |viewport_ui| {
                 viewport_ui.skip_ahead_auto_ids(start);
                 for item in &placed {
@@ -711,19 +925,40 @@ impl NativeApp {
                         Vec2::new(row_width, item.height),
                         Sense::hover(),
                     );
+                    // Messages arrive from their own side of the thread
+                    // (incoming from the left, sent from the right) in a short
+                    // stagger, so opening a conversation reads as "unfolding"
+                    // rather than a hard cut.
+                    let arrive = motion::item_eased(
+                        now,
+                        arrived_at,
+                        arrive_duration,
+                        item.index,
+                        motion::ease_out_quint,
+                    );
+                    let side_dx = if item.outgoing { 10.0 } else { -10.0 };
+                    let paint_rect = row_rect.translate(Vec2::new(
+                        side_dx * (1.0 - arrive),
+                        8.0 * (1.0 - arrive),
+                    ));
+                    let mut bubble_painter = viewport_ui.painter().clone();
+                    bubble_painter.multiply_opacity(arrive);
                     let bubble = paint_message_row(
-                        viewport_ui.painter(),
+                        &bubble_painter,
                         &p,
-                        row_rect,
+                        paint_rect,
                         &item.geometry,
                         item.outgoing,
                         item.date,
                         item.show_day,
                     );
+                    let base_opacity = viewport_ui.opacity();
+                    viewport_ui.multiply_opacity(arrive);
                     let selection = message_body_selection(
                         viewport_ui, bubble, item.index, &item.geometry, &p,
                         item.outgoing, item.row, &response, address,
                     );
+                    viewport_ui.set_opacity(base_opacity);
                     if let Some(chosen) = selection.action {
                         pending = Some(chosen);
                     }
@@ -737,8 +972,14 @@ impl NativeApp {
         self.scroll_top = false;
     }
 
-    pub(super) fn subpage_bar(&self, ui: &mut Ui, title: &str, action: &mut Option<UiAction>) {
-        let p = self.theme.palette();
+    pub(super) fn subpage_bar(
+        &self,
+        ui: &mut Ui,
+        title: &str,
+        action: &mut Option<UiAction>,
+        appear: f32,
+    ) {
+        let p = self.palette();
         let bar = egui::Panel::top("native-subpage-bar")
             .exact_size(58.0)
             .frame(
@@ -748,6 +989,7 @@ impl NativeApp {
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
+                    ui.set_opacity(appear);
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let back_label = tl("返回", "Back", "戻る");
                     if design::button_with_icon(
@@ -776,9 +1018,14 @@ impl NativeApp {
         );
     }
 
-    pub(super) fn settings_page(&mut self, ui: &mut Ui, action: &mut Option<UiAction>) {
-        self.subpage_bar(ui, &tr("设置"), action);
-        let p = self.theme.palette();
+    pub(super) fn settings_page(
+        &mut self,
+        ui: &mut Ui,
+        action: &mut Option<UiAction>,
+        appear: f32,
+    ) {
+        self.subpage_bar(ui, &tr("设置"), action, appear);
+        let p = self.palette();
         let settings = self.snapshot["settings"].clone();
         let theme = self.theme;
         let ui_scale = self.ui_scale;
@@ -800,8 +1047,14 @@ impl NativeApp {
             .unwrap_or(env!("CARGO_PKG_VERSION"))
             .to_string();
         let update = self.snapshot["app"]["update"].clone();
+        let confirm_clear_motion = ui.ctx().animate_bool_with_time_and_easing(
+            egui::Id::unique("native-confirm-clear"),
+            confirm_clear,
+            motion::t(motion::BASE),
+            motion::ease_out,
+        );
 
-        subpage_scroll(ui, &p, 920.0, |ui| {
+        subpage_scroll(ui, &p, 920.0, appear, |ui| {
             // Appearance: theme and display scale.
             design::card_frame(&p, 18).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -1053,38 +1306,41 @@ impl NativeApp {
 
                 if confirm_clear {
                     ui.add_space(12.0);
-                    egui::Frame::new()
-                        .fill(p.danger_soft)
-                        .corner_radius(10.0)
-                        .inner_margin(egui::Margin::symmetric(14, 12))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            design::wrapped_label(
-                                ui,
-                                &p,
-                                &tl(
-                                    "确定要清空本地缓存吗？",
-                                    "Clear the local cache?",
-                                    "ローカルキャッシュを消去しますか？",
-                                ),
-                                13.0,
-                                p.danger,
-                            );
-                            ui.add_space(10.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                if design::button(ui, &p, &tr("确认"), ButtonKind::Danger)
-                                    .clicked()
-                                {
-                                    *action = Some(UiAction::ConfirmClear);
-                                }
-                                if design::button(ui, &p, &tr("取消"), ButtonKind::Secondary)
-                                    .clicked()
-                                {
-                                    *action = Some(UiAction::Reload);
-                                }
+                    ui.scope(|ui| {
+                        ui.set_opacity(confirm_clear_motion);
+                        egui::Frame::new()
+                            .fill(p.danger_soft)
+                            .corner_radius(10.0)
+                            .inner_margin(egui::Margin::symmetric(14, 12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                design::wrapped_label(
+                                    ui,
+                                    &p,
+                                    &tl(
+                                        "确定要清空本地缓存吗？",
+                                        "Clear the local cache?",
+                                        "ローカルキャッシュを消去しますか？",
+                                    ),
+                                    13.0,
+                                    p.danger,
+                                );
+                                ui.add_space(10.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if design::button(ui, &p, &tr("确认"), ButtonKind::Danger)
+                                        .clicked()
+                                    {
+                                        *action = Some(UiAction::ConfirmClear);
+                                    }
+                                    if design::button(ui, &p, &tr("取消"), ButtonKind::Secondary)
+                                        .clicked()
+                                    {
+                                        *action = Some(UiAction::Reload);
+                                    }
+                                });
                             });
-                        });
+                    });
                 }
             });
 
@@ -1239,16 +1495,21 @@ impl NativeApp {
         });
     }
 
-    pub(super) fn devices_page(&mut self, ui: &mut Ui, action: &mut Option<UiAction>) {
-        self.subpage_bar(ui, &tr("设备管理"), action);
-        let p = self.theme.palette();
+    pub(super) fn devices_page(
+        &mut self,
+        ui: &mut Ui,
+        action: &mut Option<UiAction>,
+        appear: f32,
+    ) {
+        self.subpage_bar(ui, &tr("设备管理"), action, appear);
+        let p = self.palette();
         let phones = self.snapshot["phones"].clone();
         let rename_id = self.rename_id.clone();
         let confirm_delete = self.confirm_delete.clone();
         let mut rename_text = self.rename_text.clone();
         let mut manual_add = false;
 
-        subpage_scroll(ui, &p, 920.0, |ui| {
+        subpage_scroll(ui, &p, 920.0, appear, |ui| {
             let header_width = ui.available_width();
             ui.allocate_ui_with_layout(
                 Vec2::new(header_width, 44.0),
@@ -1315,6 +1576,13 @@ impl NativeApp {
                 let id = phone["id"].as_str().unwrap_or("").to_string();
                 let name = phone["name"].as_str().unwrap_or("").to_string();
                 let url = phone["url"].as_str().unwrap_or("").to_string();
+                let confirm = confirm_delete.as_deref() == Some(id.as_str());
+                let confirm_motion = ui.ctx().animate_bool_with_time_and_easing(
+                    egui::Id::unique(("native-confirm-delete", id.as_str())),
+                    confirm,
+                    motion::t(motion::BASE),
+                    motion::ease_out,
+                );
                 design::card_frame(&p, 18).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let row_width = ui.available_width();
@@ -1457,57 +1725,60 @@ impl NativeApp {
                         }
                     });
 
-                    if confirm_delete.as_deref() == Some(id.as_str()) {
+                    if confirm {
                         ui.add_space(10.0);
-                        egui::Frame::new()
-                            .fill(p.danger_soft)
-                            .corner_radius(10.0)
-                            .inner_margin(egui::Margin::symmetric(12, 10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                let row_width = ui.available_width();
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(row_width, 34.0),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ui.add(egui::Label::new(
-                                            RichText::new(tl(
-                                                "确认删除这台手机？",
-                                                "Remove this phone?",
-                                                "この携帯電話を削除しますか？",
-                                            ))
-                                            .size(13.0)
-                                            .color(p.danger),
-                                        ));
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                ui.spacing_mut().item_spacing.x = 8.0;
-                                                if design::button(
-                                                    ui,
-                                                    &p,
-                                                    &tr("取消"),
-                                                    ButtonKind::Secondary,
-                                                )
-                                                .clicked()
-                                                {
-                                                    *action = Some(UiAction::CancelDelete);
-                                                }
-                                                if design::button(
-                                                    ui,
-                                                    &p,
-                                                    &tr("确认"),
-                                                    ButtonKind::Danger,
-                                                )
-                                                .clicked()
-                                                {
-                                                    *action = Some(UiAction::ConfirmDelete);
-                                                }
-                                            },
-                                        );
-                                    },
-                                );
-                            });
+                        ui.scope(|ui| {
+                            ui.set_opacity(confirm_motion);
+                            egui::Frame::new()
+                                .fill(p.danger_soft)
+                                .corner_radius(10.0)
+                                .inner_margin(egui::Margin::symmetric(12, 10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    let row_width = ui.available_width();
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(row_width, 34.0),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            ui.add(egui::Label::new(
+                                                RichText::new(tl(
+                                                    "确认删除这台手机？",
+                                                    "Remove this phone?",
+                                                    "この携帯電話を削除しますか？",
+                                                ))
+                                                .size(13.0)
+                                                .color(p.danger),
+                                            ));
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                                    if design::button(
+                                                        ui,
+                                                        &p,
+                                                        &tr("取消"),
+                                                        ButtonKind::Secondary,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        *action = Some(UiAction::CancelDelete);
+                                                    }
+                                                    if design::button(
+                                                        ui,
+                                                        &p,
+                                                        &tr("确认"),
+                                                        ButtonKind::Danger,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        *action = Some(UiAction::ConfirmDelete);
+                                                    }
+                                                },
+                                            );
+                                        },
+                                    );
+                                });
+                        });
                     }
                 });
             }
@@ -1520,17 +1791,28 @@ impl NativeApp {
         }
     }
 
-    pub(super) fn add_phone_page(&mut self, ui: &mut Ui, action: &mut Option<UiAction>) {
+    pub(super) fn add_phone_page(
+        &mut self,
+        ui: &mut Ui,
+        action: &mut Option<UiAction>,
+        appear: f32,
+    ) {
         let repairing = self.add.repairing.is_some();
         let title = if repairing {
             tr("重新配对")
         } else {
             tr("配对手机")
         };
-        self.subpage_bar(ui, &title, action);
-        let p = self.theme.palette();
+        self.subpage_bar(ui, &title, action, appear);
+        let p = self.palette();
+        let hint_motion = ui.ctx().animate_bool_with_time_and_easing(
+            egui::Id::unique("native-add-hint"),
+            self.add.hint.is_some(),
+            motion::t(motion::BASE),
+            motion::ease_out,
+        );
 
-        subpage_scroll(ui, &p, 720.0, |ui| {
+        subpage_scroll(ui, &p, 720.0, appear, |ui| {
             design::card_frame(&p, 20).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if !repairing {
@@ -1633,30 +1915,33 @@ impl NativeApp {
                         (p.danger_soft, p.danger, Icon::Warn)
                     };
                     ui.add_space(12.0);
-                    egui::Frame::new()
-                        .fill(background)
-                        .corner_radius(9.0)
-                        .inner_margin(egui::Margin::symmetric(10, 8))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                let (icon_rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(16.0, 18.0),
-                                    Sense::hover(),
-                                );
-                                design::paint_icon(
-                                    ui.painter(),
-                                    Rect::from_center_size(
-                                        icon_rect.center(),
-                                        Vec2::splat(16.0),
-                                    ),
-                                    icon,
-                                    foreground,
-                                    1.5,
-                                );
-                                design::wrapped_label(ui, &p, hint, 12.2, foreground);
+                    ui.scope(|ui| {
+                        ui.set_opacity(hint_motion);
+                        egui::Frame::new()
+                            .fill(background)
+                            .corner_radius(9.0)
+                            .inner_margin(egui::Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let (icon_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(16.0, 18.0),
+                                        Sense::hover(),
+                                    );
+                                    design::paint_icon(
+                                        ui.painter(),
+                                        Rect::from_center_size(
+                                            icon_rect.center(),
+                                            Vec2::splat(16.0),
+                                        ),
+                                        icon,
+                                        foreground,
+                                        1.5,
+                                    );
+                                    design::wrapped_label(ui, &p, hint, 12.2, foreground);
+                                });
                             });
-                        });
+                    });
                 }
             });
         });
@@ -1666,24 +1951,30 @@ impl NativeApp {
 
 /// Floating appearance panel anchored below the header button. Painted in an
 /// `Area` so it never shifts the layout of the main shell.
+#[allow(clippy::too_many_arguments)]
 fn appearance_popover(
     ctx: &egui::Context,
     anchor: Rect,
     p: &Palette,
     theme: ThemeChoice,
     ui_scale: f64,
+    appear: f32,
+    open: bool,
     action: &mut Option<UiAction>,
 ) -> bool {
     const WIDTH: f32 = 276.0;
     let screen = ctx.viewport_rect();
     let max_x = (screen.right() - WIDTH - 12.0).max(screen.left() + 12.0);
     let x = (anchor.right() - WIDTH).clamp(screen.left() + 12.0, max_x);
-    let y = (anchor.bottom() + 8.0).min((screen.bottom() - 210.0).max(screen.top() + 8.0));
+    let y = (anchor.bottom() + 8.0).min((screen.bottom() - 210.0).max(screen.top() + 8.0))
+        - (1.0 - appear) * 6.0;
 
     let area = egui::Area::new(egui::Id::unique("native-appearance-popover"))
         .order(egui::Order::Foreground)
+        .interactable(open)
         .fixed_pos(Pos2::new(x, y))
         .show(ctx, |ui| {
+            ui.set_opacity(appear);
             egui::Frame::new()
                 .fill(p.surface)
                 .stroke(Stroke::new(1.0, p.border_strong))
@@ -1740,6 +2031,9 @@ fn appearance_popover(
                 });
         });
 
+    if !open {
+        return false;
+    }
     let rect = area.response.rect;
     let pointer = ctx.input(|i| i.pointer.interact_pos());
     let clicked = ctx.input(|i| i.pointer.any_click());
@@ -1751,7 +2045,13 @@ fn appearance_popover(
     escape || outside_click
 }
 
-fn subpage_scroll(ui: &mut Ui, p: &Palette, max_width: f32, add: impl FnOnce(&mut Ui)) {
+fn subpage_scroll(
+    ui: &mut Ui,
+    p: &Palette,
+    max_width: f32,
+    appear: f32,
+    add: impl FnOnce(&mut Ui),
+) {
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(p.bg))
         .show(ui, |ui| {
@@ -1759,8 +2059,12 @@ fn subpage_scroll(ui: &mut Ui, p: &Palette, max_width: f32, add: impl FnOnce(&mu
                 .id_salt("native-subpage-scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.add_space(22.0);
+                    // Fresh subpages settle up by a few pixels as they fade in
+                    // while the panel background stays fully opaque.
+                    ui.add_space(22.0 + (1.0 - appear) * 10.0);
+                    ui.set_opacity(appear);
                     content_column(ui, max_width, add);
+                    ui.set_opacity(1.0);
                     ui.add_space(28.0);
                 });
         });
@@ -1839,6 +2143,8 @@ fn sidebar_row(
     selected: bool,
     compact: bool,
     tooltip: &str,
+    key: Option<&str>,
+    rows: &mut HashMap<String, Rect>,
 ) -> bool {
     let height = if compact {
         SIDEBAR_ROW_HEIGHT_COMPACT
@@ -1847,19 +2153,39 @@ fn sidebar_row(
     };
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-    let hovered = response.hovered();
-    if selected {
-        ui.painter().rect_filled(rect, 10.0, p.accent_soft);
-    } else if hovered {
-        ui.painter().rect_filled(rect, 10.0, p.surface_hover);
+    if let Some(key) = key {
+        rows.insert(key.to_string(), rect);
     }
-    let icon_color = if selected {
-        p.accent
-    } else if hovered {
-        p.text
-    } else {
-        p.muted
-    };
+    let hovered = response.hovered();
+    let hover_t = ui.ctx().animate_bool_with_time_and_easing(
+        response.id.with("hover"),
+        hovered,
+        motion::t(motion::FAST),
+        motion::ease_out,
+    );
+    let select_t = ui.ctx().animate_bool_with_time_and_easing(
+        response.id.with("selected"),
+        selected,
+        motion::t(motion::BASE),
+        motion::ease_out,
+    );
+    // The selected surface itself is the sliding pill painted underneath.
+    // Rows only add a hover veil that eases in and out.
+    if hover_t > 0.0 {
+        let hover_fill = if selected {
+            motion::lerp_color(Color32::TRANSPARENT, p.surface_active, hover_t * 0.55)
+        } else {
+            motion::lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t)
+        };
+        if hover_fill.a() > 0 {
+            ui.painter().rect_filled(rect, 10.0, hover_fill);
+        }
+    }
+    let icon_color = motion::lerp_color(
+        motion::lerp_color(p.muted, p.text, hover_t),
+        p.accent,
+        select_t,
+    );
     if compact {
         design::paint_icon(
             ui.painter(),
@@ -1887,14 +2213,8 @@ fn sidebar_row(
             Pos2::new(rect.left() + 38.0, rect.top()),
             Pos2::new(text_right.max(rect.left() + 40.0), rect.bottom()),
         );
-        design::paint_text(
-            ui.painter(),
-            text_rect,
-            label,
-            13.2,
-            if selected { p.accent } else { p.text },
-            Align::Min,
-        );
+        let label_color = motion::lerp_color(p.text, p.accent, select_t);
+        design::paint_text(ui.painter(), text_rect, label, 13.2, label_color, Align::Min);
         if let Some(text) = trailing {
             let badge = Rect::from_min_size(
                 Pos2::new(rect.right() - 10.0 - trailing_width, rect.center().y - 10.0),
@@ -1903,14 +2223,14 @@ fn sidebar_row(
             ui.painter().rect_filled(
                 badge,
                 10.0,
-                if selected { p.accent } else { p.surface_alt },
+                motion::lerp_color(p.surface_alt, p.accent, select_t),
             );
             design::paint_centered_text(
                 ui.painter(),
                 badge.center(),
                 text,
                 11.0,
-                if selected { p.accent_text } else { p.muted },
+                motion::lerp_color(p.muted, p.accent_text, select_t),
             );
         }
     }
@@ -1937,35 +2257,43 @@ fn date_range_button(
     ui: &mut Ui,
     p: &Palette,
     range: DateRange,
-    open: bool,
+    _open: bool,
     width: f32,
+    open_t: f32,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
-    let (fill, stroke, ink) = if open {
-        (p.accent_soft, Stroke::new(1.0, p.accent), p.accent)
-    } else if pressed {
-        (p.surface_active, Stroke::new(1.0, p.border_strong), p.text)
-    } else if hovered {
-        (p.surface_hover, Stroke::new(1.0, p.border_strong), p.text)
-    } else {
-        (p.input_bg, Stroke::new(1.0, p.input_border), p.text)
+    let hover_t = ui.ctx().animate_bool_with_time_and_easing(
+        response.id.with("hover"),
+        hovered,
+        motion::t(motion::FAST),
+        motion::ease_out,
+    );
+    let press_t = ui.ctx().animate_bool_with_time_and_easing(
+        response.id.with("press"),
+        pressed,
+        motion::t(motion::FAST),
+        motion::ease_out,
+    );
+    // Rest → hover → press → open, each step mixed so the control never snaps.
+    let step = |rest: Color32, hover: Color32, press: Color32, active: Color32| {
+        let color = motion::lerp_color(rest, hover, hover_t);
+        let color = motion::lerp_color(color, press, press_t);
+        motion::lerp_color(color, active, open_t)
     };
+    let fill = step(p.input_bg, p.surface_hover, p.surface_active, p.accent_soft);
+    let edge = step(p.input_border, p.border_strong, p.border_strong, p.accent);
+    let ink = step(p.text, p.text, p.text, p.accent);
+    let muted = motion::lerp_color(p.muted, p.accent, open_t);
     ui.painter().rect_filled(rect, 10.0, fill);
     ui.painter()
-        .rect_stroke(rect, 10.0, stroke, StrokeKind::Inside);
+        .rect_stroke(rect, 10.0, Stroke::new(1.0, edge), StrokeKind::Inside);
     let icon_rect = Rect::from_center_size(
         Pos2::new(rect.left() + 12.0 + 8.0, rect.center().y),
         Vec2::splat(16.0),
     );
-    design::paint_icon(
-        ui.painter(),
-        icon_rect,
-        Icon::Calendar,
-        if open { p.accent } else { p.muted },
-        1.6,
-    );
+    design::paint_icon(ui.painter(), icon_rect, Icon::Calendar, muted, 1.6);
     let label = date_range_label(range);
     let galley = ui
         .painter()
@@ -1979,12 +2307,14 @@ fn date_range_button(
         Pos2::new(rect.right() - 12.0 - 7.0, rect.center().y),
         Vec2::splat(14.0),
     );
-    design::paint_icon(
+    // The chevron turns over as the picker opens, echoing the popover drop.
+    design::paint_icon_rotated(
         ui.painter(),
         chevron,
         Icon::ChevronDown,
-        if open { p.accent } else { p.muted },
+        muted,
         1.6,
+        open_t * std::f32::consts::PI,
     );
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1996,6 +2326,8 @@ fn date_range_popover(
     anchor: Rect,
     p: &Palette,
     current: DateRange,
+    appear: f32,
+    open: bool,
     action: &mut Option<UiAction>,
 ) -> bool {
     const ROW_HEIGHT: f32 = 32.0;
@@ -2008,13 +2340,16 @@ fn date_range_popover(
     let screen = ctx.viewport_rect();
     let max_x = (screen.right() - width - 8.0).max(screen.left() + 8.0);
     let x = anchor.left().clamp(screen.left() + 8.0, max_x);
-    let y = (anchor.bottom() + 6.0).min((screen.bottom() - height - 8.0).max(screen.top() + 8.0));
+    let y = (anchor.bottom() + 6.0).min((screen.bottom() - height - 8.0).max(screen.top() + 8.0))
+        - (1.0 - appear) * 6.0;
     let inner_width = width - PAD * 2.0;
     let mut chosen = None;
     let area = egui::Area::new(egui::Id::unique("native-date-range-popover"))
         .order(egui::Order::Foreground)
+        .interactable(open)
         .fixed_pos(Pos2::new(x, y))
         .show(ctx, |ui| {
+            ui.set_opacity(appear);
             egui::Frame::new()
                 .fill(p.surface)
                 .stroke(Stroke::new(1.0, p.border_strong))
@@ -2027,10 +2362,18 @@ fn date_range_popover(
                         let selected = option == current;
                         let (rect, response) =
                             ui.allocate_exact_size(Vec2::new(inner_width, ROW_HEIGHT), Sense::click());
+                        let hover_t = ui.ctx().animate_bool_with_time_and_easing(
+                            response.id.with("hover"),
+                            response.hovered(),
+                            motion::t(motion::FAST),
+                            motion::ease_out,
+                        );
+                        let hover_fill =
+                            motion::lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t);
                         if selected {
                             ui.painter().rect_filled(rect, 8.0, p.accent_soft);
-                        } else if response.hovered() {
-                            ui.painter().rect_filled(rect, 8.0, p.surface_hover);
+                        } else if hover_fill.a() > 0 {
+                            ui.painter().rect_filled(rect, 8.0, hover_fill);
                         }
                         let label = date_range_label(option);
                         let ink = if selected { p.accent } else { p.text };
@@ -2062,6 +2405,9 @@ fn date_range_popover(
     if let Some(option) = chosen {
         *action = Some(UiAction::SetDateRange(option));
         return true;
+    }
+    if !open {
+        return false;
     }
     let rect = area.response.rect;
     let pointer = ctx.input(|i| i.pointer.interact_pos());
@@ -2175,13 +2521,23 @@ fn search_field(ui: &mut Ui, p: &Palette, text: &mut String, width: f32) -> (boo
             );
         });
     let focused = edit_response.map(|r| r.has_focus()).unwrap_or(false);
-    let border = if focused {
-        p.accent
-    } else if frame.response.hovered() {
-        p.border_strong
-    } else {
-        p.input_border
-    };
+    let hover_t = ui.ctx().animate_bool_with_time_and_easing(
+        frame.response.id.with("hover"),
+        frame.response.hovered(),
+        motion::t(motion::FAST),
+        motion::ease_out,
+    );
+    let focus_t = ui.ctx().animate_bool_with_time_and_easing(
+        frame.response.id.with("focus"),
+        focused,
+        motion::t(motion::FAST),
+        motion::ease_out,
+    );
+    let border = motion::lerp_color(
+        motion::lerp_color(p.input_border, p.border_strong, hover_t),
+        p.accent,
+        focus_t,
+    );
     ui.painter().rect_stroke(
         frame.response.rect,
         10.0,
@@ -2225,15 +2581,22 @@ fn paint_conversation_row(
     p: &Palette,
     row: &ConversationSummary,
     full_rect: Rect,
-    hovered: bool,
+    hover: f32,
+    slide_dx: f32,
+    reveal: f32,
 ) {
-    let painter = ui.painter();
-    let rect = full_rect.shrink2(Vec2::new(10.0, 4.0));
-    if hovered {
-        painter.rect_filled(rect, 12.0, p.surface_hover);
+    let mut row_painter = ui.painter().clone();
+    row_painter.multiply_opacity(reveal);
+    let painter = &row_painter;
+    let rect = full_rect
+        .shrink2(Vec2::new(10.0, 4.0))
+        .translate(Vec2::new(slide_dx, 0.0));
+    let hover_fill = motion::lerp_color(Color32::TRANSPARENT, p.surface_hover, hover);
+    if hover_fill.a() > 0 {
+        painter.rect_filled(rect, 12.0, hover_fill);
     }
     let avatar_center = Pos2::new(rect.left() + 27.0, rect.center().y);
-        design::avatar(painter, p, avatar_center, 21.0, &row.address);
+    design::avatar(painter, p, avatar_center, 21.0, &row.address);
 
     let text_left = rect.left() + 62.0;
     let text_right = rect.right() - 10.0;
@@ -2812,6 +3175,46 @@ mod tests {
             );
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn sidebar_pill_glides_to_a_new_row_and_snaps_when_its_row_moves() {
+        let duration = 0.18f32;
+        let mut pill = SidebarPill::new("mode:all", 10.0);
+        assert_eq!(pill.follow("mode:all", 10.0, 1.0, duration), (10.0, false));
+
+        // Selection moves to another row: it starts at the old y and eases
+        // across to the new row.
+        let (start_y, animating) = pill.follow("mode:unread", 100.0, 2.0, duration);
+        assert_eq!(start_y, 10.0);
+        assert!(animating);
+        let (mid_y, animating) = pill.follow("mode:unread", 100.0, 2.0 + duration as f64 * 0.5, duration);
+        assert!(animating);
+        assert!(mid_y > 10.0 && mid_y < 100.0, "mid_y={mid_y}");
+        let (end_y, animating) = pill.follow("mode:unread", 100.0, 2.5, duration);
+        assert_eq!(end_y, 100.0);
+        assert!(!animating);
+
+        // Same selection scrolled elsewhere follows immediately (no lag).
+        let (snapped, animating) = pill.follow("mode:unread", 140.0, 2.6, duration);
+        assert_eq!(snapped, 140.0);
+        assert!(!animating);
+
+        // Reversing mid-flight starts from the current on-screen position.
+        pill.follow("mode:all", 10.0, 3.0, duration);
+        let t_mid = 3.0 + duration as f64 * 0.5;
+        let (mid_y, _) = pill.follow("mode:all", 10.0, t_mid, duration);
+        let (reversed_y, animating) = pill.follow("mode:unread", 100.0, t_mid, duration);
+        assert!(
+            (reversed_y - mid_y).abs() < 0.01,
+            "must not jump: {reversed_y} vs {mid_y}"
+        );
+        assert!(animating);
+
+        // Reduced motion (zero duration) jumps straight to the new row.
+        let (instant_y, animating) = pill.follow("mode:all", 10.0, 4.0, 0.0);
+        assert_eq!(instant_y, 10.0);
+        assert!(!animating);
     }
 
     #[test]

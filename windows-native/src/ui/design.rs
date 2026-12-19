@@ -14,6 +14,7 @@ use eframe::egui::{
 };
 use eframe::egui::text::{LayoutJob, TextWrapping};
 
+use super::motion;
 use super::ThemeChoice;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,7 +23,7 @@ pub struct AvatarColors {
     pub fg: Color32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub bg: Color32,
     pub sidebar: Color32,
@@ -230,6 +231,58 @@ pub fn palette(theme: ThemeChoice) -> Palette {
     }
 }
 
+impl Palette {
+    /// Straight colour mix between two themes, used to cross-fade the whole
+    /// shell when the appearance theme changes.
+    pub fn lerp(from: Self, to: Self, t: f32) -> Self {
+        let c = |a: Color32, b: Color32| motion::lerp_color(a, b, t);
+        let av = |a: AvatarColors, b: AvatarColors| AvatarColors {
+            bg: c(a.bg, b.bg),
+            fg: c(a.fg, b.fg),
+        };
+        let mut avatars = from.avatars;
+        for (slot, target) in avatars.iter_mut().zip(to.avatars) {
+            *slot = av(*slot, target);
+        }
+        Self {
+            bg: c(from.bg, to.bg),
+            sidebar: c(from.sidebar, to.sidebar),
+            topbar: c(from.topbar, to.topbar),
+            surface: c(from.surface, to.surface),
+            surface_alt: c(from.surface_alt, to.surface_alt),
+            surface_hover: c(from.surface_hover, to.surface_hover),
+            surface_active: c(from.surface_active, to.surface_active),
+            border: c(from.border, to.border),
+            border_strong: c(from.border_strong, to.border_strong),
+            text: c(from.text, to.text),
+            muted: c(from.muted, to.muted),
+            faint: c(from.faint, to.faint),
+            accent: c(from.accent, to.accent),
+            accent_hover: c(from.accent_hover, to.accent_hover),
+            accent_pressed: c(from.accent_pressed, to.accent_pressed),
+            accent_text: c(from.accent_text, to.accent_text),
+            accent_soft: c(from.accent_soft, to.accent_soft),
+            ok: c(from.ok, to.ok),
+            ok_soft: c(from.ok_soft, to.ok_soft),
+            warn: c(from.warn, to.warn),
+            warn_soft: c(from.warn_soft, to.warn_soft),
+            danger: c(from.danger, to.danger),
+            danger_text: c(from.danger_text, to.danger_text),
+            danger_soft: c(from.danger_soft, to.danger_soft),
+            input_bg: c(from.input_bg, to.input_bg),
+            input_border: c(from.input_border, to.input_border),
+            bubble_in: c(from.bubble_in, to.bubble_in),
+            bubble_out: c(from.bubble_out, to.bubble_out),
+            bubble_out_text: c(from.bubble_out_text, to.bubble_out_text),
+            bubble_out_muted: c(from.bubble_out_muted, to.bubble_out_muted),
+            overlay: c(from.overlay, to.overlay),
+            titlebar_bg: c(from.titlebar_bg, to.titlebar_bg),
+            titlebar_text: c(from.titlebar_text, to.titlebar_text),
+            avatars,
+        }
+    }
+}
+
 /// Compact (< 840 logical points wide) shells collapse the sidebar into an
 /// icon rail and move appearance controls into the popover.
 pub const COMPACT_BELOW: f32 = 840.0;
@@ -293,10 +346,20 @@ struct Pen {
     rect: Rect,
     color: Color32,
     width: f32,
+    /// Rotation around the icon centre, in radians. Used for chevrons that
+    /// flip when their control opens.
+    rotation: f32,
 }
 
 impl Pen {
     fn p(&self, x: f32, y: f32) -> Pos2 {
+        let (x, y) = if self.rotation == 0.0 {
+            (x, y)
+        } else {
+            let (dx, dy) = (x - 0.5, y - 0.5);
+            let (sin, cos) = self.rotation.sin_cos();
+            (dx * cos - dy * sin + 0.5, dx * sin + dy * cos + 0.5)
+        };
         Pos2::new(
             self.rect.left() + x * self.rect.width(),
             self.rect.top() + y * self.rect.height(),
@@ -358,12 +421,25 @@ impl Pen {
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32, stroke: f32) {
+    paint_icon_rotated(painter, rect, icon, color, stroke, 0.0);
+}
+
+/// Paint an icon rotated around its own centre (radians, clockwise).
+pub fn paint_icon_rotated(
+    painter: &egui::Painter,
+    rect: Rect,
+    icon: Icon,
+    color: Color32,
+    stroke: f32,
+    rotation: f32,
+) {
     let unit = rect.width().min(rect.height());
     let pen = Pen {
         painter: painter.clone(),
         rect,
         color,
         width: (stroke.max(1.2) * (unit / 18.0)).clamp(1.2, 2.2),
+        rotation,
     };
     match icon {
         Icon::Search => {
@@ -514,22 +590,24 @@ pub fn icon_button_size(
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let hovered = response.hovered();
+    let hover_t = ui.ctx().animate_bool_with_time_and_easing(
+        response.id.with("hover"),
+        hovered,
+        motion::t(motion::FAST),
+        motion::ease_out,
+    );
     let fill = if selected {
-        if hovered { p.surface_active } else { p.accent_soft }
-    } else if hovered {
-        p.surface_hover
+        motion::lerp_color(p.accent_soft, p.surface_active, hover_t)
     } else {
-        Color32::TRANSPARENT
+        motion::lerp_color(Color32::TRANSPARENT, p.surface_hover, hover_t)
     };
-    if fill != Color32::TRANSPARENT {
+    if fill.a() > 0 {
         ui.painter().rect_filled(rect, 8.0, fill);
     }
     let color = if selected {
         p.accent
-    } else if hovered {
-        p.text
     } else {
-        p.muted
+        motion::lerp_color(p.muted, p.text, hover_t)
     };
     let icon_size = (size * 0.55).clamp(15.0, 19.0);
     let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_size));
@@ -573,64 +651,73 @@ fn button_inner(
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
+    let hover_t = ui.ctx().animate_bool_with_time_and_easing(
+        response.id.with("hover"),
+        hovered,
+        motion::t(motion::FAST),
+        motion::ease_out,
+    );
+    let press_t = ui.ctx().animate_bool_with_time_and_easing(
+        response.id.with("press"),
+        pressed,
+        motion::t(motion::FAST),
+        motion::ease_out,
+    );
+    let blend = |rest: Color32, hover: Color32, press: Color32| {
+        let lit = motion::lerp_color(rest, hover, hover_t);
+        motion::lerp_color(lit, press, press_t)
+    };
     let (fill, stroke, text_color) = match kind {
         ButtonKind::Primary => (
-            if pressed {
-                p.accent_pressed
-            } else if hovered {
-                p.accent_hover
-            } else {
-                p.accent
-            },
+            blend(p.accent, p.accent_hover, p.accent_pressed),
             Stroke::NONE,
             p.accent_text,
         ),
         ButtonKind::Secondary => (
-            if pressed {
-                p.surface_active
-            } else if hovered {
-                p.surface_hover
-            } else {
-                p.surface
-            },
-            Stroke::new(1.0, if hovered || pressed { p.border_strong } else { p.border }),
+            blend(p.surface, p.surface_hover, p.surface_active),
+            Stroke::new(
+                1.0,
+                motion::lerp_color(p.border, p.border_strong, hover_t.max(press_t)),
+            ),
             p.text,
         ),
         ButtonKind::Danger => (
-            if pressed {
-                p.danger.gamma_multiply(0.88)
-            } else if hovered {
-                p.danger.gamma_multiply(1.1)
-            } else {
-                p.danger
-            },
+            blend(
+                p.danger,
+                p.danger.gamma_multiply(1.1),
+                p.danger.gamma_multiply(0.88),
+            ),
             Stroke::NONE,
             p.danger_text,
         ),
         ButtonKind::Ghost => (
-            if pressed {
-                p.surface_active
-            } else if hovered {
-                p.surface_hover
-            } else {
-                Color32::TRANSPARENT
-            },
+            blend(Color32::TRANSPARENT, p.surface_hover, p.surface_active),
             Stroke::NONE,
             p.text,
         ),
         ButtonKind::DangerGhost => (
-            if hovered { p.danger_soft } else { Color32::TRANSPARENT },
-            if hovered { Stroke::new(1.0, p.danger) } else { Stroke::NONE },
+            blend(Color32::TRANSPARENT, p.danger_soft, p.danger_soft),
+            {
+                let edge = motion::lerp_color(Color32::TRANSPARENT, p.danger, hover_t.max(press_t));
+                if edge.a() > 0 {
+                    Stroke::new(1.0, edge)
+                } else {
+                    Stroke::NONE
+                }
+            },
             p.danger,
         ),
     };
-    if fill != Color32::TRANSPARENT {
+    if fill.a() > 0 {
         ui.painter().rect_filled(rect, 9.0, fill);
     }
     if stroke.width > 0.0 {
         ui.painter()
             .rect_stroke(rect, 9.0, stroke, StrokeKind::Inside);
     }
+    // Pressed content settles half a pixel into the surface: enough to feel
+    // the click, not enough to read as a layout shift.
+    let sink = 0.6 * press_t;
     let content_w = icon_w + gap + text_width(ui, label, 13.0);
     let start_x = if matches!(kind, ButtonKind::Ghost) {
         rect.left() + _pad
@@ -639,7 +726,7 @@ fn button_inner(
     };
     if let Some(icon) = icon {
         let icon_rect = Rect::from_center_size(
-            Pos2::new(start_x + icon_w * 0.5, rect.center().y),
+            Pos2::new(start_x + icon_w * 0.5, rect.center().y + sink),
             Vec2::splat(16.0),
         );
         paint_icon(ui.painter(), icon_rect, icon, text_color, 1.7);
@@ -649,7 +736,7 @@ fn button_inner(
         .layout_no_wrap(label.to_owned(), font(13.0), text_color);
     let pos = Pos2::new(
         start_x + icon_w + gap,
-        rect.center().y - galley.size().y * 0.5,
+        rect.center().y - galley.size().y * 0.5 + sink,
     );
     ui.painter().galley(pos, galley, text_color);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -680,28 +767,36 @@ fn pill_inner(
     let width = pill_width(ui, label, swatch.is_some());
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
     let hovered = response.hovered();
-    let fill = if selected {
-        p.accent_soft
-    } else if hovered {
-        p.surface_hover
-    } else {
-        p.surface_alt
-    };
+    let hover_t = ui.ctx().animate_bool_with_time_and_easing(
+        response.id.with("hover"),
+        hovered,
+        motion::t(motion::FAST),
+        motion::ease_out,
+    );
+    let select_t = ui.ctx().animate_bool_with_time_and_easing(
+        response.id.with("selected"),
+        selected,
+        motion::t(motion::BASE),
+        motion::ease_out,
+    );
+    let idle_fill = motion::lerp_color(p.surface_alt, p.surface_hover, hover_t);
+    let fill = motion::lerp_color(idle_fill, p.accent_soft, select_t);
     ui.painter().rect_filled(rect, 16.0, fill);
-    if selected {
+    let hover_edge = motion::lerp_color(Color32::TRANSPARENT, p.border_strong, hover_t * (1.0 - select_t));
+    if hover_edge.a() > 0 {
         ui.painter()
-            .rect_stroke(rect, 16.0, Stroke::new(1.0, p.accent), StrokeKind::Inside);
-    } else if hovered {
-        ui.painter()
-            .rect_stroke(rect, 16.0, Stroke::new(1.0, p.border_strong), StrokeKind::Inside);
+            .rect_stroke(rect, 16.0, Stroke::new(1.0, hover_edge), StrokeKind::Inside);
     }
-    let text_color = if selected {
-        p.accent
-    } else if hovered {
-        p.text
-    } else {
-        p.muted
-    };
+    let active_edge = motion::lerp_color(Color32::TRANSPARENT, p.accent, select_t);
+    if active_edge.a() > 0 {
+        ui.painter()
+            .rect_stroke(rect, 16.0, Stroke::new(1.0, active_edge), StrokeKind::Inside);
+    }
+    let text_color = motion::lerp_color(
+        motion::lerp_color(p.muted, p.text, hover_t),
+        p.accent,
+        select_t,
+    );
     let text_w = text_width(ui, label, 12.5);
     let swatch_w = if swatch.is_some() { 16.0 } else { 0.0 };
     let content_w = swatch_w + text_w;
@@ -709,9 +804,10 @@ fn pill_inner(
     if let Some(color) = swatch {
         let c = Pos2::new(start_x + 4.0, rect.center().y);
         ui.painter().circle_filled(c, 4.0, color);
-        if selected {
+        let ring = motion::lerp_color(Color32::TRANSPARENT, p.accent_text, select_t);
+        if ring.a() > 0 {
             ui.painter()
-                .circle_stroke(c, 4.0, Stroke::new(1.0, p.accent_text));
+                .circle_stroke(c, 4.0, Stroke::new(1.0, ring));
         }
     }
     let galley = ui
@@ -731,28 +827,45 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, on: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
-    let track = if on {
-        if pressed {
-            p.accent_pressed
-        } else if hovered {
-            p.accent_hover
-        } else {
-            p.accent
-        }
-    } else if hovered {
-        p.border_strong
-    } else {
-        p.surface_active
-    };
+    let ctx = ui.ctx();
+    let hover_t = ctx.animate_bool_with_time_and_easing(
+        response.id.with("hover"),
+        hovered,
+        motion::t(motion::FAST),
+        motion::ease_out,
+    );
+    let press_t = ctx.animate_bool_with_time_and_easing(
+        response.id.with("press"),
+        pressed,
+        motion::t(motion::FAST),
+        motion::ease_out,
+    );
+    // The knob glides to its side; the track colour follows the same curve so
+    // the two never disagree mid-toggle.
+    let on_t = ctx.animate_bool_with_time_and_easing(
+        response.id.with("on"),
+        on,
+        motion::t(motion::BASE),
+        motion::ease_out,
+    );
+    let off_track = motion::lerp_color(p.surface_active, p.border_strong, hover_t);
+    let on_track = motion::lerp_color(
+        motion::lerp_color(p.accent, p.accent_hover, hover_t),
+        p.accent_pressed,
+        press_t,
+    );
+    let track = motion::lerp_color(off_track, on_track, on_t);
     ui.painter().rect_filled(rect, 11.0, track);
-    if !on {
+    let off_rim = motion::lerp_color(Color32::TRANSPARENT, p.border_strong, 1.0 - on_t);
+    if off_rim.a() > 0 {
         ui.painter()
-            .rect_stroke(rect, 11.0, Stroke::new(1.0, p.border_strong), StrokeKind::Inside);
+            .rect_stroke(rect, 11.0, Stroke::new(1.0, off_rim), StrokeKind::Inside);
     }
-    let knob_x = if on { rect.right() - 11.0 } else { rect.left() + 11.0 };
-    let knob_color = if on { p.accent_text } else { p.muted };
+    let knob_x = motion::mix(rect.left() + 11.0, rect.right() - 11.0, on_t);
+    let knob_color = motion::lerp_color(p.muted, p.accent_text, on_t);
+    let knob_radius = 7.0 + 0.6 * press_t;
     ui.painter()
-        .circle_filled(Pos2::new(knob_x, rect.center().y), 7.0, knob_color);
+        .circle_filled(Pos2::new(knob_x, rect.center().y), knob_radius, knob_color);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -862,19 +975,27 @@ pub fn text_input(
             )
         });
     let focused = frame.inner.has_focus();
+    let hover_t = ui.ctx().animate_bool_with_time_and_easing(
+        frame.response.id.with("hover"),
+        frame.inner.hovered(),
+        motion::t(motion::FAST),
+        motion::ease_out,
+    );
+    let focus_t = ui.ctx().animate_bool_with_time_and_easing(
+        frame.response.id.with("focus"),
+        focused,
+        motion::t(motion::FAST),
+        motion::ease_out,
+    );
+    let border = motion::lerp_color(
+        motion::lerp_color(p.input_border, p.border_strong, hover_t),
+        p.accent,
+        focus_t,
+    );
     ui.painter().rect_stroke(
         frame.response.rect,
         9.0,
-        Stroke::new(
-            1.0,
-            if focused {
-                p.accent
-            } else if frame.inner.hovered() {
-                p.border_strong
-            } else {
-                p.input_border
-            },
-        ),
+        Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
     frame.inner
@@ -1248,6 +1369,145 @@ mod tests {
             assert!(pill_width(ui, "主题", true) >= 48.0);
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn palette_crossfade_hits_exact_endpoints_and_mixes_between_themes() {
+        let dark = palette(ThemeChoice::Dark);
+        let light = palette(ThemeChoice::Light);
+        let paper = palette(ThemeChoice::Paper);
+        assert_eq!(Palette::lerp(dark, light, 0.0), dark);
+        assert_eq!(Palette::lerp(dark, light, 1.0), light);
+        assert_eq!(Palette::lerp(dark, paper, 1.0), paper);
+        let mid = Palette::lerp(dark, light, 0.5);
+        assert_ne!(mid.bg, dark.bg);
+        assert_ne!(mid.bg, light.bg);
+        // Every channel of the midpoint sits between the two endpoints.
+        let d = dark.bg.to_srgba_unmultiplied();
+        let l = light.bg.to_srgba_unmultiplied();
+        let m = mid.bg.to_srgba_unmultiplied();
+        for channel in 0..4 {
+            let (lo, hi) = if d[channel] <= l[channel] {
+                (d[channel], l[channel])
+            } else {
+                (l[channel], d[channel])
+            };
+            assert!(m[channel] >= lo && m[channel] <= hi, "channel {channel}");
+        }
+        assert_eq!(mid.avatars[0], AvatarColors {
+            bg: motion::lerp_color(dark.avatars[0].bg, light.avatars[0].bg, 0.5),
+            fg: motion::lerp_color(dark.avatars[0].fg, light.avatars[0].fg, 0.5),
+        });
+    }
+
+    fn paint_frame(
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+        mut add: impl FnMut(&mut Ui),
+    ) -> egui::FullOutput {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 300.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 300.0))),
+                    |ui| add(ui),
+                );
+            },
+        )
+    }
+
+    #[test]
+    fn button_hover_fades_in_over_frames_and_settles_on_the_hover_token() {
+        use std::cell::Cell;
+        motion::force_for_test(true);
+        let ctx = egui::Context::default();
+        let p = palette(ThemeChoice::Dark);
+        let rect = Cell::new(Rect::NOTHING);
+        let fill_of = |output: &egui::FullOutput, target: Rect| -> Option<Color32> {
+            output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(shape)
+                    if (shape.rect.min - target.min).length() < 0.01
+                        && (shape.rect.max - target.max).length() < 0.01 =>
+                {
+                    Some(shape.fill)
+                }
+                _ => None,
+            })
+        };
+
+        let mut output = paint_frame(&ctx, 0.0, vec![], |ui| {
+            rect.set(button(ui, &p, "Sync", ButtonKind::Primary).rect);
+        });
+        let rest = fill_of(&output, rect.get()).expect("button fill is painted");
+        assert_eq!(rest, p.accent);
+        output.textures_delta.clear();
+
+        let center = rect.get().center();
+        let mut settled = rest;
+        for step in 1..=20 {
+            let mut output = paint_frame(
+                &ctx,
+                step as f64 * 0.016,
+                vec![egui::Event::PointerMoved(center)],
+                |ui| {
+                    button(ui, &p, "Sync", ButtonKind::Primary);
+                },
+            );
+            settled = fill_of(&output, rect.get()).unwrap_or(settled);
+            if step == 1 {
+                assert_ne!(settled, rest, "hover feedback should start immediately");
+                assert_ne!(settled, p.accent_hover, "hover must not snap in one frame");
+            }
+            output.textures_delta.clear();
+        }
+        assert_eq!(settled, p.accent_hover, "hover settles on the hover token");
+    }
+
+    #[test]
+    fn toggle_knob_glides_between_its_two_sides() {
+        use std::cell::Cell;
+        motion::force_for_test(true);
+        let ctx = egui::Context::default();
+        let p = palette(ThemeChoice::Dark);
+        let rect = Cell::new(Rect::NOTHING);
+        let knob_of = |output: &egui::FullOutput| -> Option<Pos2> {
+            output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Circle(circle) => Some(circle.center),
+                _ => None,
+            })
+        };
+        let mut output = paint_frame(&ctx, 0.0, vec![], |ui| {
+            rect.set(toggle_switch(ui, &p, false).rect);
+        });
+        output.textures_delta.clear();
+        let left_x = rect.get().left() + 11.0;
+        let right_x = rect.get().right() - 11.0;
+        assert_eq!(knob_of(&output).map(|p| p.x), Some(left_x));
+
+        let mut output = paint_frame(&ctx, 0.016, vec![], |ui| {
+            toggle_switch(ui, &p, true);
+        });
+        let first_x = knob_of(&output).expect("knob is painted").x;
+        assert!(first_x > left_x && first_x < right_x, "knob={first_x}");
+        output.textures_delta.clear();
+
+        for step in 2..=20 {
+            output = paint_frame(&ctx, step as f64 * 0.016, vec![], |ui| {
+                toggle_switch(ui, &p, true);
+            });
+            let x = knob_of(&output).expect("knob is painted").x;
+            if step == 20 {
+                assert!((x - right_x).abs() < 0.01, "knob settles on the right: {x}");
+            }
+            output.textures_delta.clear();
+        }
     }
 
     #[test]

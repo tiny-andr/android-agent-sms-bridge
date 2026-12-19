@@ -24,6 +24,7 @@ use crate::platform::Platform;
 use crate::query::{ConversationSummary, DateRange, SimOption, ViewCounts, ViewFilter, ViewMode};
 
 mod design;
+mod motion;
 mod pages;
 use design::Palette;
 
@@ -106,6 +107,18 @@ impl ThemeChoice {
 
     pub(crate) fn visuals_for_palette(p: &Palette) -> egui::Visuals {
         let mut visuals = egui::Visuals::light();
+        Self::apply_palette(&mut visuals, p);
+        visuals
+    }
+
+    /// egui-native widget colours (selection, scrollbars, text-edit chrome)
+    /// mixed along with the custom palette during a theme cross-fade.
+    pub(crate) fn visuals_during_transition(dark: bool, p: &Palette) -> egui::Visuals {
+        let mut visuals = if dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
         Self::apply_palette(&mut visuals, p);
         visuals
     }
@@ -369,6 +382,90 @@ fn measure_toast_cards(
     })
 }
 
+/// Paint one toast card at `card_rect` using `painter` (which already carries
+/// the card's entrance/exit opacity and slot clip). Leaving cards are drawn
+/// but no longer respond to the pointer.
+#[allow(clippy::too_many_arguments)]
+fn paint_toast_card(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    card_rect: Rect,
+    layout: &ToastCardLayout,
+    card: &ToastCard,
+    card_fill: Color32,
+    accent: Color32,
+    foreground: Color32,
+    leaving: bool,
+    outcome: &mut Option<(u64, bool)>,
+) {
+    painter.rect_filled(card_rect, 10.0, card_fill);
+    painter.rect_stroke(
+        card_rect,
+        10.0,
+        egui::Stroke::new(1.0, accent.gamma_multiply(0.6)),
+        egui::StrokeKind::Inside,
+    );
+    let content_left = card_rect.left() + toast::CARD_INNER_PAD;
+    let content_right = card_rect.right() - toast::CARD_INNER_PAD;
+    let content_top = card_rect.top() + toast::CARD_INNER_PAD;
+    let close_rect = Rect::from_min_size(
+        Pos2::new(
+            content_right - TOAST_CLOSE_W,
+            content_top + (layout.title_row_height - 22.0) * 0.5,
+        ),
+        Vec2::new(TOAST_CLOSE_W, 22.0),
+    );
+    let title_rect = Rect::from_min_max(
+        Pos2::new(content_left, content_top),
+        Pos2::new(
+            (close_rect.left() - TOAST_CLOSE_GAP).max(content_left),
+            content_top + layout.title_row_height,
+        ),
+    );
+    let title_pos = Pos2::new(
+        content_left,
+        content_top + (layout.title_row_height - layout.title.size().y) * 0.5,
+    );
+    painter.galley(title_pos, layout.title.clone(), foreground);
+    design::paint_icon(
+        painter,
+        Rect::from_center_size(close_rect.center(), Vec2::splat(11.0)),
+        design::Icon::Close,
+        foreground,
+        1.5,
+    );
+    let body_pos = Pos2::new(content_left, card_rect.top() + layout.body_top);
+    painter.galley(body_pos, layout.body.clone(), foreground);
+    let body_rect = Rect::from_min_size(body_pos, layout.body.size())
+        .expand2(egui::vec2(0.0, 2.0));
+    if leaving {
+        return;
+    }
+    let open_id = ui.scope_id().with(("toast-open", card.id));
+    let title_response = ui.interact(title_rect, open_id, Sense::click());
+    let body_response = ui.interact(body_rect, open_id.with("body"), Sense::click());
+    let close_response = ui.interact(
+        close_rect,
+        ui.scope_id().with(("toast-close", card.id)),
+        Sense::click(),
+    );
+    if title_response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+        || body_response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    {
+        *outcome = Some((card.id, true));
+    }
+    if close_response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        *outcome = Some((card.id, false));
+    }
+}
+
 fn phone_entries(snapshot: &Value) -> Vec<(String, String)> {
     snapshot
         .get("phones")
@@ -466,6 +563,14 @@ struct Notice {
     ok: bool,
     text: String,
     born: Instant,
+}
+
+/// Lifecycle of one visible toast card, including its exit animation.
+#[derive(Debug, Clone, Copy)]
+struct ToastMotion {
+    id: u64,
+    born: Instant,
+    leaving: Option<Instant>,
 }
 
 impl Notice {
@@ -770,7 +875,7 @@ struct NativeApp {
     ctx: Option<egui::Context>,
     toast_queue: ToastQueue,
     toast_stack: ToastStack,
-    toast_born: Vec<(u64, Instant)>,
+    toast_motion: Vec<ToastMotion>,
     tray: Option<tray_icon::TrayIcon>,
     tray_signature: String,
     tray_events: Arc<std::sync::Mutex<Vec<String>>>,
@@ -780,6 +885,21 @@ struct NativeApp {
     last_local_day: chrono::NaiveDate,
     last_min_size: Option<egui::Vec2>,
     message_layout: MessageLayout,
+    /// Palette currently painted: equals the selected theme at rest and is
+    /// mixed between the old and new themes during a theme cross-fade.
+    display_palette: Palette,
+    palette_from: Palette,
+    palette_target: ThemeChoice,
+    palette_started_at: f64,
+    palette_animating: bool,
+    last_page: Page,
+    page_started_at: f64,
+    last_central_address: Option<String>,
+    central_started_at: f64,
+    central_from_dx: f32,
+    sidebar_motion: pages::SidebarMotion,
+    notice_closing: Option<Instant>,
+    window_focused: bool,
 }
 
 impl NativeApp {
@@ -875,7 +995,7 @@ impl NativeApp {
             ctx: None,
             toast_queue,
             toast_stack: ToastStack::default(),
-            toast_born: Vec::new(),
+            toast_motion: Vec::new(),
             tray: None,
             tray_signature: String::new(),
             tray_events,
@@ -885,12 +1005,90 @@ impl NativeApp {
             last_local_day: chrono::Local::now().date_naive(),
             last_min_size: None,
             message_layout: MessageLayout::new(),
+            display_palette: ThemeChoice::Dark.palette(),
+            palette_from: ThemeChoice::Dark.palette(),
+            palette_target: ThemeChoice::Dark,
+            palette_started_at: f64::NEG_INFINITY,
+            palette_animating: false,
+            last_page: Page::Main,
+            page_started_at: f64::NEG_INFINITY,
+            last_central_address: None,
+            central_started_at: f64::NEG_INFINITY,
+            central_from_dx: 0.0,
+            sidebar_motion: pages::SidebarMotion::default(),
+            notice_closing: None,
+            window_focused: false,
         };
+        motion::refresh();
         app.reload();
+        app.display_palette = app.theme.palette();
+        app.palette_from = app.display_palette;
+        app.palette_target = app.theme;
         cc.egui_ctx.set_visuals(app.theme.visuals());
         apply_ui_zoom(&cc.egui_ctx, app.ui_scale);
         app.sync_tray();
         app
+    }
+
+    /// The palette to paint this frame (animated during theme switches).
+    fn palette(&self) -> Palette {
+        self.display_palette
+    }
+
+    /// Cross-fade the whole palette when the selected theme changes.
+    fn update_palette(&mut self, ctx: &egui::Context, now: f64) {
+        let duration = motion::t(motion::SLOW);
+        if self.palette_target != self.theme {
+            self.palette_from = self.display_palette;
+            self.palette_target = self.theme;
+            self.palette_started_at = now;
+            if duration <= 0.0 {
+                // Reduced motion: switch palettes and egui visuals in one step.
+                self.display_palette = self.theme.palette();
+                ctx.set_visuals(self.theme.visuals());
+                self.palette_animating = false;
+                return;
+            }
+            self.palette_animating = true;
+        }
+        let target = self.theme.palette();
+        let elapsed = (now - self.palette_started_at) as f32;
+        if duration > 0.0 && elapsed < duration {
+            let progress = motion::ease_out((elapsed / duration).clamp(0.0, 1.0));
+            self.display_palette = Palette::lerp(self.palette_from, target, progress);
+            let dark = self.palette_target == ThemeChoice::Dark;
+            ctx.set_visuals(ThemeChoice::visuals_during_transition(
+                dark,
+                &self.display_palette,
+            ));
+            ctx.request_repaint();
+        } else {
+            self.display_palette = target;
+            if self.palette_animating {
+                ctx.set_visuals(self.theme.visuals());
+                self.palette_animating = false;
+            }
+        }
+    }
+
+    /// Notice page changes and list/thread switches so their entrances start
+    /// from the frame they actually happened.
+    fn update_motion_clocks(&mut self, now: f64) {
+        let page_changed = self.page != self.last_page;
+        if page_changed {
+            self.page_started_at = now;
+            self.last_page = self.page;
+        }
+        if self.page == Page::Main {
+            let view_changed = page_changed || self.filter.address != self.last_central_address;
+            if view_changed {
+                self.central_started_at = now;
+                // Forward navigation (opening a thread) arrives from the
+                // right; returning to the list arrives from the left.
+                self.central_from_dx = if self.filter.address.is_some() { 16.0 } else { -16.0 };
+            }
+            self.last_central_address = self.filter.address.clone();
+        }
     }
 
     /// Keep the native caption bar on the same solid tokens as the egui
@@ -954,7 +1152,8 @@ impl NativeApp {
         if changed {
             self.reload();
             if self.theme != old_theme {
-                ctx.set_visuals(self.theme.visuals());
+                // The palette cross-fade starts on the next frame.
+                ctx.request_repaint();
             }
             if (self.ui_scale - old_scale).abs() > f64::EPSILON {
                 apply_ui_zoom(ctx, self.ui_scale);
@@ -1070,32 +1269,59 @@ impl NativeApp {
                 break;
             };
             let card = self.toast_stack.push(toast);
-            self.toast_born.push((card.id, Instant::now()));
+            self.toast_motion.push(ToastMotion {
+                id: card.id,
+                born: Instant::now(),
+                leaving: None,
+            });
         }
         let now = Instant::now();
-        let expired: Vec<u64> = self
-            .toast_born
+        let exit = Duration::from_secs_f32(motion::t(motion::TOAST_EXIT));
+        for state in &mut self.toast_motion {
+            if state.leaving.is_none()
+                && now.duration_since(state.born).as_millis()
+                    >= toast::CARD_DURATION_MS as u128
+            {
+                state.leaving = Some(now);
+            }
+        }
+        let finished: Vec<u64> = self
+            .toast_motion
             .iter()
-            .filter(|(_, born)| now.duration_since(*born).as_millis() >= toast::CARD_DURATION_MS as u128)
-            .map(|(id, _)| *id)
+            .filter(|state| {
+                state
+                    .leaving
+                    .is_some_and(|leaving| now.saturating_duration_since(leaving) >= exit)
+            })
+            .map(|state| state.id)
             .collect();
-        for id in expired {
+        for id in finished {
             self.toast_stack.remove(id);
-            self.toast_born.retain(|(existing, _)| *existing != id);
+            self.toast_motion.retain(|state| state.id != id);
         }
     }
 
     fn set_notice(&mut self, ok: bool, text: impl Into<String>) {
         self.notice = Some(Notice::new(ok, text, Instant::now()));
+        self.notice_closing = None;
     }
 
     fn expire_notice(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
+        if let Some(closing) = self.notice_closing {
+            let fade = Duration::from_secs_f32(motion::t(motion::NOTICE));
+            if now.saturating_duration_since(closing) >= fade {
+                self.notice = None;
+                self.notice_closing = None;
+            }
+            return;
+        }
         let Some(notice) = self.notice.as_ref() else {
             return;
         };
         if notice.is_expired_at(now) {
-            self.notice = None;
+            self.notice_closing = Some(now);
+            ctx.request_repaint();
         } else if let Some(remaining) = notice.remaining_at(now) {
             ctx.request_repaint_after(remaining);
         }
@@ -1108,11 +1334,11 @@ impl NativeApp {
             return None;
         }
         let cards = self.toast_stack.cards();
-        let theme = self.theme.visuals();
-        let background = theme.panel_fill;
-        let card_fill = theme.extreme_bg_color;
-        let foreground = theme.override_text_color.unwrap_or(Color32::WHITE);
-        let accent = theme.hyperlink_color;
+        let p = self.palette();
+        let background = p.bg;
+        let card_fill = p.input_bg;
+        let foreground = p.text;
+        let accent = p.accent;
         let points_per_pixel = ctx.pixels_per_point().max(0.1);
         let work = main_window_work_area().unwrap_or(toast::WorkArea {
             left: 0,
@@ -1126,7 +1352,72 @@ impl NativeApp {
         let visible = toast::visible_count(&heights, work_logical_height);
         let layouts = &layouts[..visible];
         let cards = &cards[..visible];
-        let height = toast::stack_height(&heights[..visible]);
+
+        // Entrance: a card grows its slot and slides in from the right while
+        // fading up. Exit collapses the slot, fades and slides away faster.
+        let now = Instant::now();
+        let enter_duration = motion::t(motion::TOAST_ENTER);
+        let exit_duration = motion::t(motion::TOAST_EXIT);
+        let mut factors: Vec<f32> = Vec::with_capacity(cards.len());
+        let mut alphas: Vec<f32> = Vec::with_capacity(cards.len());
+        let mut offsets: Vec<f32> = Vec::with_capacity(cards.len());
+        let mut leaving_flags: Vec<bool> = Vec::with_capacity(cards.len());
+        let mut animating = false;
+        for card in cards {
+            let state = self.toast_motion.iter().find(|state| state.id == card.id);
+            let (born, leaving) = state
+                .map(|state| (state.born, state.leaving))
+                .unwrap_or((now - Duration::from_secs(1), None));
+            let enter_raw = if enter_duration <= 0.0 {
+                1.0
+            } else {
+                (now.saturating_duration_since(born).as_secs_f32() / enter_duration)
+                    .clamp(0.0, 1.0)
+            };
+            let exit_raw = match leaving {
+                None => 0.0,
+                Some(_) if exit_duration <= 0.0 => 1.0,
+                Some(at) => (now.saturating_duration_since(at).as_secs_f32() / exit_duration)
+                    .clamp(0.0, 1.0),
+            };
+            if enter_raw < 1.0 || (leaving.is_some() && exit_raw < 1.0) {
+                animating = true;
+            }
+            let enter = motion::ease_out_quint(enter_raw);
+            let collapse = motion::ease_in_out(exit_raw);
+            let exit_slide = motion::ease_in(exit_raw);
+            factors.push(enter * (1.0 - collapse));
+            alphas.push(enter * (1.0 - exit_slide));
+            offsets.push((1.0 - enter) * 26.0 + exit_slide * 26.0);
+            leaving_flags.push(leaving.is_some());
+        }
+        if animating {
+            ctx.request_repaint();
+        }
+        // Slot layout: heights shrink with their card. Each gap belongs to the
+        // card above it, and the gap right above the bottom card also follows
+        // the bottom card, so when any card is removed its slot and gap are
+        // already zero and the rest of the stack never jumps.
+        let mut slots: Vec<f32> = Vec::with_capacity(cards.len());
+        let mut gaps: Vec<f32> = Vec::with_capacity(cards.len());
+        let last = cards.len().saturating_sub(1);
+        for index in 0..cards.len() {
+            slots.push(heights[index] * factors[index]);
+            gaps.push(if index < last {
+                let mut gap = toast::CARD_GAP * factors[index];
+                if index + 1 == last {
+                    gap *= factors[last];
+                }
+                gap
+            } else {
+                0.0
+            });
+        }
+        let height = (toast::PAD_TOP
+            + toast::PAD_BOTTOM
+            + slots.iter().sum::<f32>()
+            + gaps.iter().sum::<f32>())
+        .max(1.0);
         let (x, y) = toast::anchor_position(
             work,
             (toast::WINDOW_W * points_per_pixel).round() as u32,
@@ -1157,114 +1448,40 @@ impl NativeApp {
                     .show(ui, |ui| {
                         let origin = ui.max_rect().min;
                         let painter = ui.painter().clone();
+                        let frame_clip = ui.clip_rect();
                         let mut y = toast::PAD_TOP;
                         for (index, (layout, card)) in
                             layouts.iter().zip(cards.iter()).enumerate()
                         {
-                            if index > 0 {
-                                y += toast::CARD_GAP;
-                            }
-                            let card_rect = Rect::from_min_size(
-                                origin + egui::vec2(toast::PAD_X, y),
-                                egui::vec2(toast::CARD_W, layout.height),
-                            );
-                            painter.rect_filled(card_rect, 10.0, card_fill);
-                            painter.rect_stroke(
-                                card_rect,
-                                10.0,
-                                egui::Stroke::new(
-                                    1.0,
-                                    accent.gamma_multiply(0.6),
-                                ),
-                                egui::StrokeKind::Inside,
-                            );
-                            let content_left =
-                                card_rect.left() + toast::CARD_INNER_PAD;
-                            let content_right =
-                                card_rect.right() - toast::CARD_INNER_PAD;
-                            let content_top =
-                                card_rect.top() + toast::CARD_INNER_PAD;
-                            let close_rect = Rect::from_min_size(
-                                Pos2::new(
-                                    content_right - TOAST_CLOSE_W,
-                                    content_top
-                                        + (layout.title_row_height - 22.0) * 0.5,
-                                ),
-                                Vec2::new(TOAST_CLOSE_W, 22.0),
-                            );
-                            let title_rect = Rect::from_min_max(
-                                Pos2::new(content_left, content_top),
-                                Pos2::new(
-                                    (close_rect.left() - TOAST_CLOSE_GAP)
-                                        .max(content_left),
-                                    content_top + layout.title_row_height,
-                                ),
-                            );
-                            let title_pos = Pos2::new(
-                                content_left,
-                                content_top
-                                    + (layout.title_row_height - layout.title.size().y)
-                                        * 0.5,
-                            );
-                            painter.galley(
-                                title_pos,
-                                layout.title.clone(),
-                                foreground,
-                            );
-                            design::paint_icon(
-                                &painter,
-                                Rect::from_center_size(
-                                    close_rect.center(),
-                                    Vec2::splat(11.0),
-                                ),
-                                design::Icon::Close,
-                                foreground,
-                                1.5,
-                            );
-                            let body_pos = Pos2::new(
-                                content_left,
-                                card_rect.top() + layout.body_top,
-                            );
-                            painter.galley(
-                                body_pos,
-                                layout.body.clone(),
-                                foreground,
-                            );
-                            let body_rect = Rect::from_min_size(
-                                body_pos,
-                                layout.body.size(),
+                            let slot_top = y;
+                            let shown = slots[index].max(0.0);
+                            let slot_clip = Rect::from_min_size(
+                                origin + egui::vec2(0.0, slot_top),
+                                egui::vec2(toast::WINDOW_W, shown),
                             )
-                            .expand2(egui::vec2(0.0, 2.0));
-                            let open_id =
-                                ui.scope_id().with(("toast-open", card.id));
-                            let title_response =
-                                ui.interact(title_rect, open_id, Sense::click());
-                            let body_response = ui.interact(
-                                body_rect,
-                                open_id.with("body"),
-                                Sense::click(),
-                            );
-                            let close_response = ui.interact(
-                                close_rect,
-                                ui.scope_id().with(("toast-close", card.id)),
-                                Sense::click(),
-                            );
-                            if title_response
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                                || body_response
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                            {
-                                outcome = Some((card.id, true));
+                            .intersect(frame_clip);
+                            let alpha = alphas[index];
+                            if alpha > 0.001 && slot_clip.is_positive() {
+                                let card_rect = Rect::from_min_size(
+                                    origin + egui::vec2(toast::PAD_X + offsets[index], slot_top),
+                                    egui::vec2(toast::CARD_W, layout.height),
+                                );
+                                let mut card_painter = painter.with_clip_rect(slot_clip);
+                                card_painter.set_opacity(alpha);
+                                paint_toast_card(
+                                    ui,
+                                    &card_painter,
+                                    card_rect,
+                                    layout,
+                                    card,
+                                    card_fill,
+                                    accent,
+                                    foreground,
+                                    leaving_flags[index],
+                                    &mut outcome,
+                                );
                             }
-                            if close_response
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                outcome = Some((card.id, false));
-                            }
-                            y += layout.height;
+                            y += slots[index] + gaps[index];
                         }
                     });
             },
@@ -1440,7 +1657,6 @@ impl NativeApp {
             UiAction::SetTheme(theme) => {
                 self.theme = theme;
                 self.sync_titlebar_theme();
-                ctx.set_visuals(theme.visuals());
                 let mut patch = Map::new();
                 patch.insert("theme".to_string(), json!(theme.name()));
                 if let Err(error) = self.controller.settings_set(patch) {
@@ -1628,7 +1844,12 @@ impl NativeApp {
                 Ok(_) => self.set_notice(false, tr("连接失败")),
                 Err(error) => self.set_notice(false, error),
             },
-            UiAction::DismissNotice => self.notice = None,
+            UiAction::DismissNotice => {
+                if self.notice.is_some() && self.notice_closing.is_none() {
+                    self.notice_closing = Some(Instant::now());
+                    ctx.request_repaint();
+                }
+            }
             UiAction::CopyText { text, selected } => {
                 remember_clipboard_text(&self.controller.state, &text);
                 ctx.copy_text(text);
@@ -1641,7 +1862,8 @@ impl NativeApp {
             }
         }
         if self.theme != old_theme {
-            ctx.set_visuals(self.theme.visuals());
+            // The palette cross-fade starts on the next frame.
+            ctx.request_repaint();
         }
         if (self.ui_scale - old_scale).abs() > f64::EPSILON {
             apply_ui_zoom(ctx, self.ui_scale);
@@ -1870,25 +2092,56 @@ impl eframe::App for NativeApp {
                 self.controller.quit();
             }
         }
+        // Re-read the OS motion preference whenever the window regains focus,
+        // so flipping "Show animations in Windows" takes effect immediately.
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+        if focused && !self.window_focused {
+            motion::refresh();
+        }
+        self.window_focused = focused;
+        let now = ctx.input(|i| i.time);
         self.frame_activity.fetch_add(1, Ordering::Relaxed);
         self.drain_events(&ctx);
         self.drain_tray_events();
         self.tick_toasts();
         self.expire_notice(&ctx);
         self.sync_titlebar_theme();
+        self.update_palette(&ctx, now);
+        self.update_motion_clocks(now);
 
+        let notice_open = self.notice.is_some() && self.notice_closing.is_none();
+        let notice_t = ctx.animate_bool_with_time_and_easing(
+            egui::Id::unique("native-notice-motion"),
+            notice_open,
+            motion::t(motion::NOTICE),
+            motion::ease_out,
+        );
+        if !notice_open && notice_t <= 0.001 {
+            // The fade-out reached zero: drop the strip so the layout closes
+            // cleanly on the same frame instead of lingering invisibly.
+            self.notice = None;
+            self.notice_closing = None;
+        }
         let mut action: Option<UiAction> = None;
         if let Some(notice) = self.notice.clone() {
             let Notice { ok, text, .. } = notice;
-            let p = self.theme.palette();
+            let p = self.palette();
             let color = if ok { p.ok } else { p.danger };
+            // The strip stays opaque: it tints from the window background to
+            // its status surface instead of fading to transparent.
+            let panel_fill = motion::lerp_color(
+                p.bg,
+                if ok { p.ok_soft } else { p.danger_soft },
+                notice_t,
+            );
             egui::Panel::bottom("native-notice-bar")
                 .frame(
                     egui::Frame::new()
-                        .fill(if ok { p.ok_soft } else { p.danger_soft })
+                        .fill(panel_fill)
                         .inner_margin(egui::Margin::symmetric(16, 8)),
                 )
                 .show(ui, |ui| {
+                    ui.set_opacity(notice_t);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let (icon_rect, _) =
@@ -1929,37 +2182,71 @@ impl eframe::App for NativeApp {
         }
         if !matches!(self.page, Page::Main) {
             self.appearance_open = false;
+            // Keep the popover's motion state closed while the header is hidden.
+            ctx.animate_bool_with_time_and_easing(
+                egui::Id::unique("native-appearance-motion"),
+                false,
+                0.0,
+                motion::ease_out,
+            );
         }
         if !matches!(self.page, Page::Main) || self.filter.address.is_some() {
             self.date_range_open = false;
+            ctx.animate_bool_with_time_and_easing(
+                egui::Id::unique("native-date-range-motion"),
+                false,
+                0.0,
+                motion::ease_out,
+            );
         }
+        let page_t = motion::progress(
+            &ctx,
+            self.page_started_at,
+            motion::t(motion::SLOW),
+            motion::ease_out_quint,
+        );
         match self.page {
             Page::Main => {
+                let central_started_at = self.central_started_at;
+                let central_from_dx = self.central_from_dx;
+                let central_duration = motion::t(motion::SLOW);
+                if ((now - central_started_at) as f32) < motion::stagger_span(central_duration) {
+                    ctx.request_repaint();
+                }
+                let central_t =
+                    motion::progress(&ctx, central_started_at, central_duration, motion::ease_out_quint);
                 self.header(ui, &mut action);
                 self.sidebar(ui, &mut action);
-                let background = self.theme.palette().bg;
+                let background = self.palette().bg;
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(background))
                     .show(ui, |ui| {
-                        self.central(ui, &mut action);
+                        ui.set_opacity(central_t);
+                        self.central(ui, &mut action, central_from_dx);
                     });
             }
-            Page::Settings => self.settings_page(ui, &mut action),
-            Page::Devices => self.devices_page(ui, &mut action),
-            Page::AddPhone => self.add_phone_page(ui, &mut action),
+            Page::Settings => self.settings_page(ui, &mut action, page_t),
+            Page::Devices => self.devices_page(ui, &mut action, page_t),
+            Page::AddPhone => self.add_phone_page(ui, &mut action, page_t),
         }
         if let Some(action) = action {
             self.apply_action(action, &ctx);
         }
         if let Some((id, opened)) = self.toast_viewport(&ctx) {
-            let card = self
-                .toast_stack
-                .cards()
-                .into_iter()
-                .find(|card| card.id == id);
-            self.toast_stack.remove(id);
-            self.toast_born.retain(|(existing, _)| *existing != id);
+            let now = Instant::now();
+            if let Some(state) = self.toast_motion.iter_mut().find(|state| state.id == id) {
+                if state.leaving.is_none() {
+                    state.leaving = Some(now);
+                }
+            } else {
+                self.toast_stack.remove(id);
+            }
             if opened {
+                let card = self
+                    .toast_stack
+                    .cards()
+                    .into_iter()
+                    .find(|card| card.id == id);
                 if let Some(card) = card {
                     let date_range = self.filter.date_range;
                     self.filter = ViewFilter::default();
