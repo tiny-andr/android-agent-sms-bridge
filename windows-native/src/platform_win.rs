@@ -5,14 +5,21 @@
 mod imp {
     use std::ffi::c_void;
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, RECT,
+    };
     use windows::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
         DWMWA_USE_IMMERSIVE_DARK_MODE,
     };
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+        FindWindowW, GetClientRect, GetWindowRect, SetForegroundWindow, ShowWindow,
+        SystemParametersInfoW, SPI_GETWORKAREA, SW_RESTORE, SW_SHOW,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     };
 
     pub const SINGLE_INSTANCE_NAME: &str = "Local\\WindowsSmsBridge.Native.SingleInstance";
@@ -77,6 +84,79 @@ mod imp {
             }
             Err(_) => false,
         }
+    }
+
+    fn work_area_from_rect(rect: RECT) -> crate::core::toast::WorkArea {
+        crate::core::toast::WorkArea {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        }
+    }
+
+    fn primary_work_area() -> Option<crate::core::toast::WorkArea> {
+        let mut rect = RECT::default();
+        let result = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some(&mut rect as *mut RECT as *mut c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        result.ok().map(|_| work_area_from_rect(rect))
+    }
+
+    fn monitor_work_area(hwnd: windows::Win32::Foundation::HWND) -> Option<crate::core::toast::WorkArea> {
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        if monitor.is_invalid() {
+            return primary_work_area();
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+            Some(work_area_from_rect(info.rcWork))
+        } else {
+            primary_work_area()
+        }
+    }
+
+    /// Physical work area of the monitor hosting the main window. Falls back
+    /// to the primary monitor while the window does not exist yet.
+    pub fn main_window_work_area() -> Option<crate::core::toast::WorkArea> {
+        let title = wide(MAIN_WINDOW_TITLE);
+        match unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) } {
+            Ok(hwnd) => monitor_work_area(hwnd),
+            Err(_) => primary_work_area(),
+        }
+    }
+
+    /// Physical client-area size the main window can occupy on its monitor:
+    /// the monitor work area minus the real native frame (title bar, borders
+    /// and invisible resize edges).
+    pub fn main_window_usable_client_area() -> Option<crate::core::toast::WorkArea> {
+        let title = wide(MAIN_WINDOW_TITLE);
+        let hwnd = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) }.ok()?;
+        let work = monitor_work_area(hwnd)?;
+        let mut outer = RECT::default();
+        let mut client = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut outer) }.ok()?;
+        unsafe { GetClientRect(hwnd, &mut client) }.ok()?;
+        let chrome_w =
+            ((outer.right - outer.left) - (client.right - client.left)).max(0);
+        let chrome_h =
+            ((outer.bottom - outer.top) - (client.bottom - client.top)).max(0);
+        let width = ((work.right - work.left) - chrome_w).max(1);
+        let height = ((work.bottom - work.top) - chrome_h).max(1);
+        Some(crate::core::toast::WorkArea {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        })
     }
 
     /// Whether this process was launched by the boot registration rather than

@@ -10,14 +10,15 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Color32, Layout, RichText};
+use eframe::egui::text::{LayoutJob, TextWrapping};
+use eframe::egui::{self, Align, Color32, Layout, Pos2, Rect, RichText, Sense, Vec2};
 use serde_json::{json, Map, Value};
 
 use crate::controller::Controller;
 use crate::core::export::format_timestamp;
 use crate::core::i18n;
 use crate::core::store::Store;
-use crate::core::toast::{self, ToastStack};
+use crate::core::toast::{self, ToastCard, ToastStack};
 use crate::events::{AppEvent, EventSink};
 use crate::platform::Platform;
 use crate::query::{ConversationSummary, DateRange, SimOption, ViewCounts, ViewFilter, ViewMode};
@@ -158,14 +159,24 @@ fn apply_ui_zoom(ctx: &egui::Context, ui_scale: f64) {
     ctx.set_zoom_factor(ui_scale as f32);
 }
 
-/// egui-winit turns `MinInnerSize` into physical pixels with the
-/// pixels-per-point it sees when the command is processed, and winit keeps
-/// that physical minimum when the window moves to a monitor with another
-/// scale factor. Re-sending the logical minimum after a scale change keeps
-/// the 900x600 logical floor on every monitor.
-fn min_size_command_for(ppp: f32, last: Option<f32>) -> Option<egui::ViewportCommand> {
-    let changed = last.map_or(true, |previous| (previous - ppp).abs() > 1e-3);
-    changed.then(|| egui::ViewportCommand::MinInnerSize(egui::Vec2::new(MIN_WIDTH, MIN_HEIGHT)))
+/// Preferred logical minimum, clamped to the real usable client area of the
+/// current monitor. egui-winit turns `MinInnerSize` into physical pixels with
+/// the pixels-per-point it sees (native DPI times user zoom), so a previous
+/// minimum must not be kept as history when that scale changes.
+fn min_size_for_work_area(work: Option<toast::WorkArea>, ppp: f32) -> egui::Vec2 {
+    let preferred = egui::Vec2::new(MIN_WIDTH, MIN_HEIGHT);
+    let scale = if ppp.is_finite() && ppp > 0.1 { ppp } else { 1.0 };
+    match work {
+        Some(work) => {
+            let width = ((work.right - work.left) as f32 / scale).floor();
+            let height = ((work.bottom - work.top) as f32 / scale).floor();
+            egui::Vec2::new(
+                preferred.x.min(width.max(1.0)),
+                preferred.y.min(height.max(1.0)),
+            )
+        }
+        None => preferred,
+    }
 }
 
 fn tr(key: &str) -> String {
@@ -282,6 +293,80 @@ fn preview(text: &str, max_chars: usize) -> String {
         out.push('…');
         out
     }
+}
+
+const TOAST_CLOSE_W: f32 = 22.0;
+const TOAST_CLOSE_GAP: f32 = 6.0;
+const TOAST_TITLE_SIZE: f32 = 14.0;
+const TOAST_BODY_SIZE: f32 = 13.0;
+
+struct ToastCardLayout {
+    title: Arc<egui::Galley>,
+    body: Arc<egui::Galley>,
+    title_row_height: f32,
+    body_top: f32,
+    height: f32,
+}
+
+fn toast_text_job(
+    text: &str,
+    size: f32,
+    color: Color32,
+    max_width: f32,
+    max_rows: usize,
+) -> LayoutJob {
+    let mut job = LayoutJob::simple(text.to_owned(), design::font(size), color, max_width);
+    job.wrap = TextWrapping {
+        max_width,
+        max_rows,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    job
+}
+
+/// Lay out every toast card with the real renderer. The viewport height,
+/// the painted galleys and the click rectangles all come from this one
+/// measurement, so long text or another language cannot outgrow its card.
+fn measure_toast_cards(
+    ctx: &egui::Context,
+    cards: &[ToastCard],
+    foreground: Color32,
+) -> Vec<ToastCardLayout> {
+    let content_width = toast::CARD_W - toast::CARD_INNER_PAD * 2.0;
+    let title_width = (content_width - TOAST_CLOSE_W - TOAST_CLOSE_GAP).max(40.0);
+    ctx.fonts_mut(|fonts| {
+        cards
+            .iter()
+            .map(|card| {
+                let title = fonts.layout_job(toast_text_job(
+                    &card.title,
+                    TOAST_TITLE_SIZE,
+                    foreground,
+                    title_width,
+                    1,
+                ));
+                let body = fonts.layout_job(toast_text_job(
+                    &card.body,
+                    TOAST_BODY_SIZE,
+                    foreground,
+                    content_width,
+                    toast::BODY_MAX_ROWS,
+                ));
+                let title_row_height = toast::title_row_height(title.size().y);
+                let body_top =
+                    toast::CARD_INNER_PAD + title_row_height + toast::TITLE_BODY_GAP;
+                let height = toast::card_height(title_row_height, body.size().y);
+                ToastCardLayout {
+                    title,
+                    body,
+                    title_row_height,
+                    body_top,
+                    height,
+                }
+            })
+            .collect()
+    })
 }
 
 fn phone_entries(snapshot: &Value) -> Vec<(String, String)> {
@@ -544,6 +629,10 @@ impl MessageLayout {
         self.heights.iter().sum()
     }
 
+    fn has_pending(&self) -> bool {
+        self.measured.iter().any(|done| !*done)
+    }
+
     /// Rows intersecting a content-space y range, plus the y of the first one.
     fn visible_range(&self, y_min: f32, y_max: f32) -> (usize, usize, f32) {
         let mut y = 0.0f32;
@@ -689,7 +778,7 @@ struct NativeApp {
     appearance_open: bool,
     date_range_open: bool,
     last_local_day: chrono::NaiveDate,
-    last_ppp: Option<f32>,
+    last_min_size: Option<egui::Vec2>,
     message_layout: MessageLayout,
 }
 
@@ -794,7 +883,7 @@ impl NativeApp {
             appearance_open: false,
             date_range_open: false,
             last_local_day: chrono::Local::now().date_naive(),
-            last_ppp: None,
+            last_min_size: None,
             message_layout: MessageLayout::new(),
         };
         app.reload();
@@ -1019,26 +1108,32 @@ impl NativeApp {
             return None;
         }
         let cards = self.toast_stack.cards();
-        let height = toast::window_height(cards.len());
-        let points_per_pixel = ctx.pixels_per_point().max(0.1);
-        let work = primary_work_area().unwrap_or(toast::WorkArea {
-            left: 0,
-            top: 0,
-            right: 1920,
-            bottom: 1080,
-        });
-        let (x, y) = toast::anchor_position(
-            work,
-            (toast::WINDOW_W as f32 * points_per_pixel).round() as u32,
-            (height as f32 * points_per_pixel).round() as u32,
-            toast::EDGE_RIGHT as i32,
-            toast::EDGE_BOTTOM as i32,
-        );
         let theme = self.theme.visuals();
         let background = theme.panel_fill;
         let card_fill = theme.extreme_bg_color;
         let foreground = theme.override_text_color.unwrap_or(Color32::WHITE);
         let accent = theme.hyperlink_color;
+        let points_per_pixel = ctx.pixels_per_point().max(0.1);
+        let work = main_window_work_area().unwrap_or(toast::WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        });
+        let layouts = measure_toast_cards(ctx, &cards, foreground);
+        let heights: Vec<f32> = layouts.iter().map(|layout| layout.height).collect();
+        let work_logical_height = (work.bottom - work.top) as f32 / points_per_pixel;
+        let visible = toast::visible_count(&heights, work_logical_height);
+        let layouts = &layouts[..visible];
+        let cards = &cards[..visible];
+        let height = toast::stack_height(&heights[..visible]);
+        let (x, y) = toast::anchor_position(
+            work,
+            (toast::WINDOW_W * points_per_pixel).round() as u32,
+            (height * points_per_pixel).round() as u32,
+            (toast::EDGE_RIGHT * points_per_pixel).round() as i32,
+            (toast::EDGE_BOTTOM * points_per_pixel).round() as i32,
+        );
         let mut outcome: Option<(u64, bool)> = None;
         let builder = egui::ViewportBuilder::default()
             .with_title(TOAST_WINDOW_TITLE)
@@ -1048,7 +1143,7 @@ impl NativeApp {
             .with_taskbar(false)
             .with_active(false)
             .with_window_level(egui::WindowLevel::AlwaysOnTop)
-            .with_inner_size([toast::WINDOW_W as f32, height as f32])
+            .with_inner_size([toast::WINDOW_W, height])
             .with_position(egui::pos2(
                 x as f32 / points_per_pixel,
                 y as f32 / points_per_pixel,
@@ -1060,52 +1155,116 @@ impl NativeApp {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(background))
                     .show(ui, |ui| {
-                        ui.add_space(toast::PAD_TOP as f32);
-                        for (index, card) in cards.iter().enumerate() {
+                        let origin = ui.max_rect().min;
+                        let painter = ui.painter().clone();
+                        let mut y = toast::PAD_TOP;
+                        for (index, (layout, card)) in
+                            layouts.iter().zip(cards.iter()).enumerate()
+                        {
                             if index > 0 {
-                                ui.add_space(toast::CARD_GAP as f32);
+                                y += toast::CARD_GAP;
                             }
-                            egui::Frame::new()
-                                .fill(card_fill)
-                                .stroke(egui::Stroke::new(1.0, accent.gamma_multiply(0.6)))
-                                .corner_radius(10.0)
-                                .inner_margin(10.0)
-                                .show(ui, |ui| {
-                                    ui.set_width((toast::CARD_W - 20.0) as f32);
-                                    ui.horizontal(|ui| {
-                                        if ui
-                                            .add(
-                                                egui::Label::new(
-                                                    RichText::new(&card.title)
-                                                        .strong()
-                                                        .size(14.0)
-                                                        .color(foreground),
-                                                )
-                                                .sense(egui::Sense::click()),
-                                            )
-                                            .clicked()
-                                        {
-                                            outcome = Some((card.id, true));
-                                        }
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if ui.small_button("×").clicked() {
-                                                outcome = Some((card.id, false));
-                                            }
-                                        });
-                                    });
-                                    let body = preview(&card.body, 140);
-                                    if ui
-                                        .add(
-                                            egui::Label::new(
-                                                RichText::new(body).size(13.0).color(foreground),
-                                            )
-                                            .sense(egui::Sense::click()),
-                                        )
-                                        .clicked()
-                                    {
-                                        outcome = Some((card.id, true));
-                                    }
-                                });
+                            let card_rect = Rect::from_min_size(
+                                origin + egui::vec2(toast::PAD_X, y),
+                                egui::vec2(toast::CARD_W, layout.height),
+                            );
+                            painter.rect_filled(card_rect, 10.0, card_fill);
+                            painter.rect_stroke(
+                                card_rect,
+                                10.0,
+                                egui::Stroke::new(
+                                    1.0,
+                                    accent.gamma_multiply(0.6),
+                                ),
+                                egui::StrokeKind::Inside,
+                            );
+                            let content_left =
+                                card_rect.left() + toast::CARD_INNER_PAD;
+                            let content_right =
+                                card_rect.right() - toast::CARD_INNER_PAD;
+                            let content_top =
+                                card_rect.top() + toast::CARD_INNER_PAD;
+                            let close_rect = Rect::from_min_size(
+                                Pos2::new(
+                                    content_right - TOAST_CLOSE_W,
+                                    content_top
+                                        + (layout.title_row_height - 22.0) * 0.5,
+                                ),
+                                Vec2::new(TOAST_CLOSE_W, 22.0),
+                            );
+                            let title_rect = Rect::from_min_max(
+                                Pos2::new(content_left, content_top),
+                                Pos2::new(
+                                    (close_rect.left() - TOAST_CLOSE_GAP)
+                                        .max(content_left),
+                                    content_top + layout.title_row_height,
+                                ),
+                            );
+                            let title_pos = Pos2::new(
+                                content_left,
+                                content_top
+                                    + (layout.title_row_height - layout.title.size().y)
+                                        * 0.5,
+                            );
+                            painter.galley(
+                                title_pos,
+                                layout.title.clone(),
+                                foreground,
+                            );
+                            design::paint_icon(
+                                &painter,
+                                Rect::from_center_size(
+                                    close_rect.center(),
+                                    Vec2::splat(11.0),
+                                ),
+                                design::Icon::Close,
+                                foreground,
+                                1.5,
+                            );
+                            let body_pos = Pos2::new(
+                                content_left,
+                                card_rect.top() + layout.body_top,
+                            );
+                            painter.galley(
+                                body_pos,
+                                layout.body.clone(),
+                                foreground,
+                            );
+                            let body_rect = Rect::from_min_size(
+                                body_pos,
+                                layout.body.size(),
+                            )
+                            .expand2(egui::vec2(0.0, 2.0));
+                            let open_id =
+                                ui.scope_id().with(("toast-open", card.id));
+                            let title_response =
+                                ui.interact(title_rect, open_id, Sense::click());
+                            let body_response = ui.interact(
+                                body_rect,
+                                open_id.with("body"),
+                                Sense::click(),
+                            );
+                            let close_response = ui.interact(
+                                close_rect,
+                                ui.scope_id().with(("toast-close", card.id)),
+                                Sense::click(),
+                            );
+                            if title_response
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                                || body_response
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                            {
+                                outcome = Some((card.id, true));
+                            }
+                            if close_response
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                outcome = Some((card.id, false));
+                            }
+                            y += layout.height;
                         }
                     });
             },
@@ -1636,31 +1795,22 @@ fn build_tray_menu(snapshot: &Value) -> tray_icon::menu::Menu {
 }
 
 #[cfg(windows)]
-fn primary_work_area() -> Option<toast::WorkArea> {
-    use windows::Win32::Foundation::RECT;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    };
-
-    let mut rect = RECT::default();
-    let result = unsafe {
-        SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some(&mut rect as *mut RECT as *mut core::ffi::c_void),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
-    };
-    result.ok().map(|_| toast::WorkArea {
-        left: rect.left,
-        top: rect.top,
-        right: rect.right,
-        bottom: rect.bottom,
-    })
+fn main_window_work_area() -> Option<toast::WorkArea> {
+    crate::platform_win::main_window_work_area()
 }
 
 #[cfg(not(windows))]
-fn primary_work_area() -> Option<toast::WorkArea> {
+fn main_window_work_area() -> Option<toast::WorkArea> {
+    None
+}
+
+#[cfg(windows)]
+fn main_window_usable_client_area() -> Option<toast::WorkArea> {
+    crate::platform_win::main_window_usable_client_area()
+}
+
+#[cfg(not(windows))]
+fn main_window_usable_client_area() -> Option<toast::WorkArea> {
     None
 }
 
@@ -1689,10 +1839,14 @@ impl eframe::App for NativeApp {
             self.ctx = Some(ctx.clone());
         }
         let ppp = ctx.pixels_per_point();
-        if let Some(command) = min_size_command_for(ppp, self.last_ppp) {
-            ctx.send_viewport_cmd(command);
+        let min_size = min_size_for_work_area(main_window_usable_client_area(), ppp);
+        let min_changed = self
+            .last_min_size
+            .map_or(true, |last| (last - min_size).length_sq() > 1e-4);
+        if min_changed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min_size));
+            self.last_min_size = Some(min_size);
         }
-        self.last_ppp = Some(ppp);
         if self.start_hidden_pending {
             self.start_hidden_pending = false;
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(false));
@@ -2061,7 +2215,7 @@ pub fn run() -> eframe::Result<()> {
     let mut main_viewport = egui::ViewportBuilder::default()
         .with_title(WINDOW_TITLE)
         .with_inner_size([INITIAL_WIDTH, INITIAL_HEIGHT])
-        .with_min_inner_size([MIN_WIDTH, MIN_HEIGHT]);
+        .with_clamp_size_to_monitor_size(true);
     if start_hidden {
         main_viewport = main_viewport.with_visible(false);
     }
@@ -2128,16 +2282,65 @@ mod tests {
     }
 
     #[test]
-    fn min_size_is_resent_when_the_scale_factor_changes() {
-        assert!(min_size_command_for(1.0, None).is_some());
-        assert!(min_size_command_for(1.0, Some(1.0)).is_none());
-        assert!(min_size_command_for(1.0005, Some(1.0)).is_none());
-        assert!(min_size_command_for(1.5, Some(1.0)).is_some());
-        assert!(matches!(
-            min_size_command_for(1.5, Some(1.0)),
-            Some(egui::ViewportCommand::MinInnerSize(size))
-                if size == egui::Vec2::new(MIN_WIDTH, MIN_HEIGHT)
-        ));
+    fn min_size_prefers_900x600_and_clamps_to_the_work_area() {
+        assert_eq!(
+            min_size_for_work_area(None, 1.0),
+            egui::Vec2::new(MIN_WIDTH, MIN_HEIGHT)
+        );
+        let desktop = toast::WorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1032,
+        };
+        assert_eq!(
+            min_size_for_work_area(Some(desktop), 1.0),
+            egui::Vec2::new(MIN_WIDTH, MIN_HEIGHT)
+        );
+        // 1366x768 at 150% NDI and the default 1.1 zoom: 1.65 points per pixel.
+        let laptop = toast::WorkArea {
+            left: 0,
+            top: 0,
+            right: 1366,
+            bottom: 728,
+        };
+        let clamped = min_size_for_work_area(Some(laptop), 1.65);
+        assert_eq!(clamped, egui::Vec2::new(827.0, 441.0));
+        assert!(clamped.x * 1.65 <= 1366.0);
+        assert!(clamped.y * 1.65 <= 728.0);
+        assert!(clamped.x < MIN_WIDTH && clamped.y < MIN_HEIGHT);
+    }
+
+    #[test]
+    fn toast_cards_grow_with_measured_text_instead_of_a_fixed_height() {
+        let ctx = egui::Context::default();
+        let card = ToastCard {
+            id: 1,
+            phone_id: "p".to_string(),
+            address: "10086".to_string(),
+            title: "新短信 · 10086".to_string(),
+            body: "This is a long message body that wraps over several lines. ".repeat(8),
+            date: 0,
+            duration_ms: 0,
+        };
+        let layouts = measure_toast_cards(&ctx, &[card], Color32::WHITE);
+        let layout = &layouts[0];
+        assert!(
+            layout.body.size().y > 30.0,
+            "long body should wrap over multiple rows"
+        );
+        let needed = toast::CARD_INNER_PAD * 2.0
+            + layout.title_row_height
+            + toast::TITLE_BODY_GAP
+            + layout.body.size().y;
+        assert_eq!(
+            layout.height,
+            toast::card_height(layout.title_row_height, layout.body.size().y)
+        );
+        assert!(layout.height >= needed);
+        assert!(
+            layout.body.size().x <= toast::CARD_W - 2.0 * toast::CARD_INNER_PAD + 0.5
+        );
     }
 
     #[test]
@@ -2252,6 +2455,7 @@ mod tests {
         layout.set_height(3, 50.0);
         assert_eq!(layout.total_height(), 250.0);
         assert!(layout.measured.iter().all(|done| *done));
+        assert!(!layout.has_pending());
 
         // Rows 1 and 2 cover y 100..=200, counted from the newest row at the top.
         assert_eq!(layout.visible_range(100.0, 200.0), (1, 3, 100.0));
@@ -2259,16 +2463,19 @@ mod tests {
         // A resize invalidates the measurements but keeps them as estimates.
         layout.retarget_width(7);
         assert!(layout.measured.iter().all(|done| !*done));
+        assert!(layout.has_pending());
         assert_eq!(layout.total_height(), 250.0);
 
         // Deletions shift every index, so the survivors are re-measured.
         assert!(!layout.begin("thread".to_string(), 2));
         assert_eq!(layout.heights.len(), 2);
         assert!(layout.measured.iter().all(|done| !*done));
+        assert!(layout.has_pending());
 
         // A new thread starts from scratch.
         assert!(layout.begin("other".to_string(), 2));
         assert_eq!(layout.total_height(), 2.0 * MESSAGE_ROW_ESTIMATE);
+        assert!(layout.has_pending());
     }
 
     #[test]
@@ -2341,9 +2548,13 @@ mod tests {
             .collect();
             // Budget 2 forces all three fill calls, including the chunk
             // boundary checks that borrow the newer neighbour as a boundary.
-            for _ in 0..3 {
-                layout.fill(&controller, &filter, painter, &p, 620.0, 2);
-            }
+            assert!(layout.has_pending());
+            layout.fill(&controller, &filter, painter, &p, 620.0, 2);
+            assert!(layout.has_pending());
+            layout.fill(&controller, &filter, painter, &p, 620.0, 2);
+            assert!(layout.has_pending());
+            layout.fill(&controller, &filter, painter, &p, 620.0, 2);
+            assert!(!layout.has_pending());
             assert!(layout.measured.iter().all(|done| *done));
             assert_eq!(layout.heights, expected);
             assert!(

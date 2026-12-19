@@ -11,26 +11,61 @@ pub const MAX_CARDS: usize = 5;
 /// Auto-dismiss time per card (animation pauses while hovered in the page).
 pub const CARD_DURATION_MS: u64 = 9000;
 
-/// Card geometry in logical pixels — keep in sync with `web/ui/toast.css`.
-pub const CARD_W: f64 = 356.0;
-pub const CARD_H: f64 = 92.0;
-pub const CARD_GAP: f64 = 10.0;
-pub const PAD_X: f64 = 20.0;
-pub const PAD_TOP: f64 = 14.0;
-pub const PAD_BOTTOM: f64 = 24.0;
-pub const WINDOW_W: f64 = CARD_W + PAD_X * 2.0;
-pub const EDGE_RIGHT: f64 = 4.0;
-pub const EDGE_BOTTOM: f64 = 0.0;
+/// Card geometry in logical pixels.
+pub const CARD_W: f32 = 356.0;
+/// Smallest card height for a short single-line notification. Cards with
+/// measured title/body layouts grow past this floor.
+pub const CARD_MIN_H: f32 = 92.0;
+pub const CARD_INNER_PAD: f32 = 10.0;
+pub const TITLE_ROW_MIN_H: f32 = 22.0;
+pub const TITLE_BODY_GAP: f32 = 4.0;
+/// Safety ceiling for the preview body; normal SMS fit without elision.
+pub const BODY_MAX_ROWS: usize = 4;
+pub const CARD_GAP: f32 = 10.0;
+pub const PAD_X: f32 = 20.0;
+pub const PAD_TOP: f32 = 14.0;
+pub const PAD_BOTTOM: f32 = 24.0;
+pub const WINDOW_W: f32 = CARD_W + PAD_X * 2.0;
+pub const EDGE_RIGHT: f32 = 4.0;
+pub const EDGE_BOTTOM: f32 = 0.0;
 
-/// Logical window height that fits `cards` cards.
-pub fn window_height(cards: usize) -> f64 {
-    if cards == 0 {
+pub fn title_row_height(title_height: f32) -> f32 {
+    title_height.max(TITLE_ROW_MIN_H)
+}
+
+/// Height of one card from its measured title row and body heights.
+pub fn card_height(title_row_h: f32, body_h: f32) -> f32 {
+    (CARD_INNER_PAD * 2.0 + title_row_h + TITLE_BODY_GAP + body_h).max(CARD_MIN_H)
+}
+
+/// Window height for a stack of cards with measured heights.
+pub fn stack_height(card_heights: &[f32]) -> f32 {
+    if card_heights.is_empty() {
         return 0.0;
     }
     PAD_TOP
         + PAD_BOTTOM
-        + cards as f64 * CARD_H
-        + cards.saturating_sub(1) as f64 * CARD_GAP
+        + card_heights.iter().sum::<f32>()
+        + CARD_GAP * (card_heights.len() as f32 - 1.0)
+}
+
+/// Number of newest cards (a prefix of `card_heights`) that fit in
+/// `max_height` logical pixels. Always keeps at least one card when present.
+pub fn visible_count(card_heights: &[f32], max_height: f32) -> usize {
+    if card_heights.is_empty() {
+        return 0;
+    }
+    let mut used = PAD_TOP + PAD_BOTTOM;
+    let mut count = 0usize;
+    for (index, height) in card_heights.iter().enumerate() {
+        let needed = if index == 0 { *height } else { *height + CARD_GAP };
+        if count > 0 && used + needed > max_height {
+            break;
+        }
+        used += needed;
+        count += 1;
+    }
+    count
 }
 
 /// Physical work area of the primary monitor, excluding the taskbar.
@@ -189,24 +224,60 @@ mod tests {
 
     #[test]
     fn window_height_grows_with_the_stack() {
-        assert_eq!(window_height(0), 0.0);
-        assert_eq!(window_height(1), PAD_TOP + PAD_BOTTOM + CARD_H);
+        assert_eq!(stack_height(&[]), 0.0);
         assert_eq!(
-            window_height(2),
-            PAD_TOP + PAD_BOTTOM + 2.0 * CARD_H + CARD_GAP
+            stack_height(&[CARD_MIN_H]),
+            PAD_TOP + PAD_BOTTOM + CARD_MIN_H
         );
         assert_eq!(
-            window_height(MAX_CARDS),
-            PAD_TOP + PAD_BOTTOM + MAX_CARDS as f64 * CARD_H + (MAX_CARDS - 1) as f64 * CARD_GAP
+            stack_height(&[CARD_MIN_H, CARD_MIN_H]),
+            PAD_TOP + PAD_BOTTOM + 2.0 * CARD_MIN_H + CARD_GAP
         );
-        assert_eq!(window_height(4) - window_height(3), CARD_H + CARD_GAP);
+        let max_cards = vec![CARD_MIN_H; MAX_CARDS];
+        assert_eq!(
+            stack_height(&max_cards),
+            PAD_TOP + PAD_BOTTOM + MAX_CARDS as f32 * CARD_MIN_H
+                + (MAX_CARDS - 1) as f32 * CARD_GAP
+        );
+        assert_eq!(
+            stack_height(&[CARD_MIN_H; 4]) - stack_height(&[CARD_MIN_H; 3]),
+            CARD_MIN_H + CARD_GAP
+        );
+    }
+
+    #[test]
+    fn card_height_follows_measured_rows_and_keeps_the_floor() {
+        assert_eq!(card_height(TITLE_ROW_MIN_H, 20.0), CARD_MIN_H);
+        let tall = card_height(TITLE_ROW_MIN_H, 80.0);
+        assert!(tall > CARD_MIN_H);
+        assert_eq!(
+            tall,
+            CARD_INNER_PAD * 2.0 + TITLE_ROW_MIN_H + TITLE_BODY_GAP + 80.0
+        );
+    }
+
+    #[test]
+    fn visible_count_keeps_newest_cards_within_the_work_area() {
+        let tall = card_height(TITLE_ROW_MIN_H, 60.0);
+        let heights = [tall, tall, tall];
+        assert_eq!(
+            visible_count(&heights, stack_height(&heights) + 1.0),
+            3
+        );
+        assert_eq!(
+            visible_count(&heights, stack_height(&[tall, tall]) + 1.0),
+            2
+        );
+        assert_eq!(visible_count(&[], 100.0), 0);
+        // A ridiculously short work area still keeps the newest card.
+        assert_eq!(visible_count(&heights, 1.0), 1);
     }
 
     #[test]
     fn anchors_to_work_area_bottom_right() {
         let work = WorkArea { left: 0, top: 0, right: 1920, bottom: 1032 };
         let w = (WINDOW_W * 1.5) as u32;
-        let h = (window_height(2) * 1.5) as u32;
+        let h = (stack_height(&[CARD_MIN_H, CARD_MIN_H]) * 1.5) as u32;
         let edge_r = (EDGE_RIGHT * 1.5) as i32;
         let edge_b = (EDGE_BOTTOM * 1.5) as i32;
         let (x, y) = anchor_position(work, w, h, edge_r, edge_b);

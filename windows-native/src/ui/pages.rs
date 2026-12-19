@@ -216,19 +216,72 @@ impl NativeApp {
         let p = self.theme.palette();
         let compact = design::compact_shell(ui.ctx().viewport_rect().width());
         let phones = phone_entries(&self.snapshot);
-        let footer_height = sidebar_footer_height(compact, self.last_error.is_some());
-
-        let panel = sidebar_panel(compact).frame(
+        let panel = sidebar_panel(compact)
+            .frame(
                 egui::Frame::new()
                     .fill(p.sidebar)
                     .inner_margin(egui::Margin::symmetric(if compact { 8 } else { 12 }, 10)),
             )
             .show(ui, |ui| {
-                let body_height = (ui.available_height() - footer_height).max(120.0);
+                // Reserve the footer from its real content height (rows plus
+                // any wrapped error feedback), so a long message cannot push
+                // navigation actions below the panel edge.
+                egui::Panel::bottom("native-sidebar-footer")
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add_space(4.0);
+                        let (line, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 1.0),
+                            Sense::hover(),
+                        );
+                        ui.painter().rect_filled(line, 0.0, p.border);
+                        ui.add_space(6.0);
+                        for (icon, label, nav_action) in [
+                            (Icon::Settings, tr("设置"), UiAction::OpenSettings),
+                            (Icon::Devices, tr("设备管理"), UiAction::OpenDevices),
+                        ] {
+                            if sidebar_row(ui, &p, icon, &label, None, false, compact, &label) {
+                                *action = Some(nav_action);
+                            }
+                        }
+
+                        if let Some(error) = &self.last_error {
+                            ui.add_space(4.0);
+                            if compact {
+                                let (area, _) = ui.allocate_exact_size(
+                                    Vec2::splat(30.0),
+                                    Sense::hover(),
+                                );
+                                design::paint_icon(
+                                    ui.painter(),
+                                    Rect::from_center_size(area.center(), Vec2::splat(16.0)),
+                                    Icon::Warn,
+                                    p.danger,
+                                    1.6,
+                                );
+                                ui.interact(
+                                    area,
+                                    ui.scope_id().with("native-sidebar-warning"),
+                                    Sense::hover(),
+                                )
+                                .on_hover_text(error);
+                            } else {
+                                egui::Frame::new()
+                                    .fill(p.danger_soft)
+                                    .corner_radius(9.0)
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width().max(60.0));
+                                        design::wrapped_label(ui, &p, error, 11.5, p.danger);
+                                    });
+                            }
+                        }
+                    });
+
                 egui::ScrollArea::vertical()
                     .id_salt("native-sidebar-body")
                     .auto_shrink([false, false])
-                    .max_height(body_height)
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         if !compact {
@@ -313,57 +366,6 @@ impl NativeApp {
                             }
                         }
                     });
-
-                ui.add_space(4.0);
-                let (line, _) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().rect_filled(line, 0.0, p.border);
-                ui.add_space(6.0);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for (icon, label, nav_action) in [
-                    (Icon::Settings, tr("设置"), UiAction::OpenSettings),
-                    (Icon::Devices, tr("设备管理"), UiAction::OpenDevices),
-                ] {
-                    if sidebar_row(ui, &p, icon, &label, None, false, compact, &label) {
-                        *action = Some(nav_action);
-                    }
-                }
-
-                if let Some(error) = &self.last_error {
-                    ui.add_space(4.0);
-                    if compact {
-                        let (area, _) =
-                            ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
-                        design::paint_icon(
-                            ui.painter(),
-                            Rect::from_center_size(area.center(), Vec2::splat(16.0)),
-                            Icon::Warn,
-                            p.danger,
-                            1.6,
-                        );
-                        ui.interact(
-                            area,
-                            ui.scope_id().with("native-sidebar-warning"),
-                            Sense::hover(),
-                        )
-                        .on_hover_text(error);
-                    } else {
-                        egui::Frame::new()
-                            .fill(p.danger_soft)
-                            .corner_radius(9.0)
-                            .inner_margin(egui::Margin::symmetric(10, 8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width().max(60.0));
-                                design::wrapped_label(
-                                    ui,
-                                    &p,
-                                    &preview(error, 140),
-                                    11.5,
-                                    p.danger,
-                                );
-                            });
-                    }
-                }
             });
 
         let rect = panel.response.rect;
@@ -489,11 +491,24 @@ impl NativeApp {
         } else {
             None
         };
-        let reserve = if note.is_some() { 30.0 } else { 0.0 };
+        if let Some(note) = &note {
+            // Anchor the truncation note to the bottom edge before the list
+            // takes the remaining height; no fixed reserve to guess.
+            egui::Panel::bottom("native-conversations-note")
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(16.0);
+                        ui.add(egui::Label::new(
+                            RichText::new(note).size(11.5).color(p.faint),
+                        ));
+                    });
+                });
+        }
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("native-conversations")
-            .auto_shrink([false, false])
-            .max_height((ui.available_height() - reserve).max(120.0));
+            .auto_shrink([false, false]);
         if self.scroll_top {
             scroll = scroll.vertical_scroll_offset(0.0);
         }
@@ -513,16 +528,6 @@ impl NativeApp {
             }
         });
         self.scroll_top = false;
-
-        if let Some(note) = note {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                ui.add(egui::Label::new(
-                    RichText::new(&note).size(11.5).color(p.faint),
-                ));
-            });
-        }
     }
 
     pub(super) fn detail_ui(
@@ -633,6 +638,12 @@ impl NativeApp {
                 row_width,
                 MESSAGE_MEASURE_CHUNK,
             );
+            if layout.has_pending() {
+                // Keep frames coming until the width-changed rows are all
+                // measured; otherwise a large thread would sit on stale
+                // estimates until the next pointer or keyboard event.
+                ui.ctx().request_repaint();
+            }
 
             let (start, end, start_y) = layout.visible_range(viewport.min.y, viewport.max.y);
             ui.set_height(layout.total_height());
@@ -1774,22 +1785,6 @@ fn content_column(ui: &mut Ui, max_width: f32, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn sidebar_footer_height(compact: bool, has_error: bool) -> f32 {
-    let row = if compact {
-        SIDEBAR_ROW_HEIGHT_COMPACT
-    } else {
-        SIDEBAR_ROW_HEIGHT
-    };
-    let base = row * 3.0 + 11.0;
-    if !has_error {
-        base
-    } else if compact {
-        base + 34.0
-    } else {
-        base + 62.0
-    }
-}
-
 /// Small version tag in the header. Allocated explicitly because a plain
 /// `Frame` inside `horizontal_centered` stretches to the full 56 px bar
 /// height and reads as a stray dark/light block.
@@ -2348,13 +2343,13 @@ pub(super) fn message_bubble_max_width(row_width: f32) -> f32 {
     (available * 0.74).clamp(220.0, 680.0).min(available)
 }
 
-/// Body text as painted: a long SMS is previewed, an empty one gets a label.
+/// Body text as painted in the thread: the full message body, with a label
+/// for an empty one. Only list rows and toast previews are shortened.
 fn message_body_text(raw_body: &str) -> String {
-    let body = preview(raw_body, 180);
-    if body.is_empty() {
+    if raw_body.trim().is_empty() {
         tl("（空短信）", "(empty message)", "（空メッセージ）")
     } else {
-        body
+        raw_body.to_string()
     }
 }
 
@@ -2400,16 +2395,12 @@ fn message_row_geometry(
     } else {
         p.text
     };
-    let mut job = LayoutJob::simple(
+    let job = LayoutJob::simple(
         body_text.to_string(),
         design::font(13.0),
         text_color,
         (max_bubble_width - 24.0).max(40.0),
     );
-    job.wrap.max_rows = 2;
-    job.wrap.overflow_character = Some('…');
-    job.wrap.break_anywhere = false;
-    job.break_on_newline = false;
     let body = painter.layout_job(job);
     let body_size = body.size();
 
@@ -2482,16 +2473,12 @@ fn selectable_body(ui: &mut Ui, body: &str, geometry: &MessageRowGeometry, text_
     let wrap_width = (geometry.body_size.x + 4.0).max(1.0);
     let font = design::font(13.0);
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _wrap_width: f32| {
-        let mut job = LayoutJob::simple(
+        let job = LayoutJob::simple(
             text.as_str().to_owned(),
             font.clone(),
             text_color,
             wrap_width,
         );
-        job.wrap.max_rows = 2;
-        job.wrap.overflow_character = Some('…');
-        job.wrap.break_anywhere = false;
-        job.break_on_newline = false;
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     };
     let mut filter = egui::EventFilter::default();
@@ -2653,8 +2640,10 @@ fn paint_message_row(
     let top = full_rect.top() + MessageRowGeometry::top_band(show_day);
     let left_limit = full_rect.left() + 20.0;
     let right_limit = full_rect.right() - 20.0;
-    // The row was measured for this width, so the clamp only bites for the
-    // single frame after a resize, before the height cache catches up.
+    // The row is painted with its current-width geometry. Rows that still
+    // carry the previous width's height as an estimate are re-measured in
+    // chunks while the cache catches up; the clamp keeps the bubble inside
+    // the row until then.
     let max_height = (full_rect.bottom() - MESSAGE_BOTTOM_PAD - top).max(24.0);
     let bubble_height = geometry.bubble_height.min(max_height);
     let bubble_left = if outgoing {
@@ -2955,6 +2944,38 @@ mod tests {
             egui::TextEdit::store_state(ui.ctx(), response.id, state);
             assert_eq!(message_edit_selection(ui, &response, body), None);
             ui.input_mut(|i| i.events.push(egui::Event::Copy));
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn thread_bodies_keep_full_text_and_wrap_without_elision() {
+        let long = "这是一条需要完整显示的长短信，包含多段内容，不能因为窗口宽度被截断。".repeat(12);
+        assert_eq!(message_body_text(&long), long);
+        assert!(
+            !message_body_text("   ").is_empty(),
+            "empty bodies get a readable label"
+        );
+        let ctx = egui::Context::default();
+        let p = ThemeChoice::Dark.palette();
+        let long_ascii =
+            "This long message body must remain complete and wrap over several rows. ".repeat(8);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let geometry = message_row_geometry(
+                ui.painter(),
+                &p,
+                620.0,
+                &long_ascii,
+                false,
+                1_700_000_000_000,
+            );
+            assert!(!geometry.body.elided);
+            assert!(geometry.body.rows.len() > 2);
+            assert!(geometry.bubble_height > 48.0);
+            assert_eq!(
+                geometry.row_height(true),
+                MessageRowGeometry::top_band(true) + geometry.bubble_height + MESSAGE_BOTTOM_PAD
+            );
         });
         output.textures_delta.clear();
     }
