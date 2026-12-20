@@ -1198,10 +1198,7 @@ impl NativeApp {
             tray.set_menu(Some(Box::new(menu)));
             let _ = tray.set_tooltip(Some(tooltip.as_str()));
         } else {
-            match tray_icon::Icon::from_path(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/assets/tray.ico"),
-                Some((32, 32)),
-            ) {
+            match tray_icon::Icon::from_resource(2, Some((32, 32))) {
                 Ok(icon) => {
                     match tray_icon::TrayIconBuilder::new()
                         .with_icon(icon)

@@ -298,8 +298,7 @@ fn install_cjk_font(ctx: &egui::Context) -> Result<String, String> {
 }
 
 fn create_tray_icon() -> (Option<tray_icon::TrayIcon>, String) {
-    let icon_path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/tray.ico");
-    let icon = match tray_icon::Icon::from_path(icon_path, Some((32, 32))) {
+    let icon = match tray_icon::Icon::from_resource(2, Some((32, 32))) {
         Ok(icon) => icon,
         Err(error) => return (None, format!("托盘图标失败: {error}")),
     };

@@ -68,6 +68,12 @@ Function un.onInit
 FunctionEnd
 
 Section "Install"
+  ; Stop a running copy first: Windows locks the running executable, so an
+  ; in-place upgrade over the app's own tray process would otherwise fail.
+  nsExec::Exec 'taskkill /F /IM "${MAIN_EXE}"'
+  Pop $0
+  StrCmp $0 "0" 0 +2
+    Sleep 300
   SetOutPath "$INSTDIR"
   File "/oname=${MAIN_EXE}" "${SOURCE_EXE}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -88,6 +94,10 @@ SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
+  nsExec::Exec 'taskkill /F /IM "${MAIN_EXE}"'
+  Pop $0
+  StrCmp $0 "0" 0 +2
+    Sleep 300
   Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
   Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
   Delete "$INSTDIR\uninstall.exe"

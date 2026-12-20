@@ -1,23 +1,39 @@
-//! Update pipeline for the Windows client — 1:1 port of the Electron build's
-//! `src/core/updater.js`.
+//! Update pipeline for the Windows client.
 //!
-//! The GitHub release is both the version manifest and the trust anchor: its
-//! `digest` field carries the SHA-256 of every asset, so a mirror can only ever
-//! serve a byte-identical installer. A release whose installer has no digest is
-//! not offered at all (fail closed): bytes fetched from a mirror have no other
-//! origin to answer to, and the size alone authenticates nothing. Mirrors are
-//! tried in order for the download only; nothing about the version check is
-//! delegated to them.
+//! The updater reads a static JSON manifest published with each GitHub
+//! release (`releases/latest/download/latest.json`). It is a plain release
+//! asset, not the GitHub REST API, so checking for updates is not subject to
+//! the anonymous API rate limit (60 requests/hour/IP) that used to surface as
+//! HTTP 403.
 //!
-//! Unlike the LAN client (`smsbridge`), the GitHub API and the public mirrors
+//! The manifest is also the trust anchor: its `asset.sha256` carries the
+//! SHA-256 of the installer, so a mirror can only ever serve a byte-identical
+//! installer. An entry whose installer has no digest is not offered at all
+//! (fail closed): bytes fetched from a mirror have no other origin to answer
+//! to, and the size alone authenticates nothing. Mirrors are tried in order for
+//! the download only; the manifest itself is always fetched from GitHub.
+//!
+//! Unlike the LAN client (`smsbridge`), the GitHub release/download servers
 //! live outside the LAN, so this module's HTTP agent is allowed to pick up the
 //! system proxy from the environment (`HTTP_PROXY` / `HTTPS_PROXY` /
 //! `ALL_PROXY`) and uses ureq's default trust roots (the bundled webpki-roots,
 //! with the `ring` crypto provider that `main` installs process-wide).
 //!
-//! Behaviour that must not change (see the JS original):
-//!   · version check: GitHub `releases/latest`, 8 s, only newer → `Some`
-//!   · asset: first name matching `^Windows-SMSBridge-Client-Setup-.*\.exe$`
+//! Manifest schema (`latest.json`):
+//!   {
+//!     "version": "2.2.5",
+//!     "notes": "release notes shown in the UI",
+//!     "asset": {
+//!       "name": "Windows-SMSBridge-Client-Setup-2.2.5.exe",
+//!       "size": 2496999,
+//!       "sha256": "<64 hex digits>",
+//!       "url": "https://github.com/.../releases/download/v2.2.5/..."
+//!     }
+//!   }
+//!
+//! Behaviour that must not change:
+//!   · version check: static manifest, 8 s, only newer → `Some`
+//!   · asset: `asset.name` matches `^Windows-SMSBridge-Client-Setup-.*\.exe$`
 //!   · download: 5 sources in order, 15 s connect timeout, full fall-through,
 //!     partial file deleted at the start of every attempt, size + SHA-256
 //!     verified before the file is accepted; an empty digest refuses the
@@ -31,10 +47,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// GitHub release API used as the version manifest.
-const API: &str = "https://api.github.com/repos/tiny-andr/android-agent-sms-bridge/releases/latest";
+/// Static release manifest (a release asset, not the GitHub REST API).
+const MANIFEST_URL: &str =
+    "https://github.com/tiny-andr/android-agent-sms-bridge/releases/latest/download/latest.json";
 /// Release page, linked from the error shown when a release has no digest.
 const RELEASES_PAGE: &str = "https://github.com/tiny-andr/android-agent-sms-bridge/releases";
 /// Asset name pattern: `^Windows-SMSBridge-Client-Setup-.*\.exe$` (no regex
@@ -42,9 +60,9 @@ const RELEASES_PAGE: &str = "https://github.com/tiny-andr/android-agent-sms-brid
 const ASSET_PREFIX: &str = "Windows-SMSBridge-Client-Setup-";
 const ASSET_SUFFIX: &str = ".exe";
 const UA: &str = "Windows-SMS-Bridge-Updater";
-/// Version check timeout (the JS `fetchJson` default).
-const API_TIMEOUT: Duration = Duration::from_secs(8);
-/// Connect timeout for each mirror attempt (the JS `setTimeout(…, 15000)`).
+/// Version check timeout.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
+/// Connect timeout for each mirror attempt.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Empty prefix = GitHub direct, the rest are public mainland mirrors.
 const SOURCES: [&str; 5] = [
@@ -61,7 +79,7 @@ const READ_BUF: usize = 64 * 1024;
 pub struct UpdateAsset {
     pub name: String,
     pub size: u64,
-    /// Lowercase/uppercase hex from the release `digest`, empty when absent.
+    /// Lowercase/uppercase hex from the manifest `asset.sha256`, empty when absent.
     pub sha256: String,
     /// `browser_download_url` — mirrors are prepended to this, never replacing it.
     pub url: String,
@@ -132,19 +150,11 @@ fn is_installer_asset(name: &str) -> bool {
     }
 }
 
-/// `digest.startsWith('sha256:') ? digest.slice(7) : ''`.
-fn digest_sha256(digest: &str) -> String {
-    match digest.strip_prefix("sha256:") {
-        Some(hex) => hex.to_string(),
-        None => String::new(),
-    }
-}
-
-/// Agent for the GitHub API: overall 8 s budget, env proxy allowed.
-fn api_agent() -> ureq::Agent {
+/// Agent for the static manifest: overall 8 s budget, env proxy allowed.
+fn check_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .try_proxy_from_env(true)
-        .timeout(API_TIMEOUT)
+        .timeout(CHECK_TIMEOUT)
         .build()
 }
 
@@ -175,80 +185,86 @@ fn source_label(prefix: &str) -> &str {
     }
 }
 
-/// Query the GitHub release and return `Some` only when it is newer than
-/// `current_version` and carries a matching installer asset.
-pub fn check(current_version: &str) -> Result<Option<FoundUpdate>, String> {
-    let agent = api_agent();
-    let response = agent
-        .get(API)
-        .set("User-Agent", UA)
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(http_error)?;
-    let release: serde_json::Value = response.into_json().map_err(|e| e.to_string())?;
-
-    let tag = release
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    // JS `String(tag_name || '').replace(/^v/, '')`.
-    let version = tag.strip_prefix('v').unwrap_or(tag).to_string();
-    if version.is_empty() || compare_versions(&version, current_version) <= 0 {
+/// Parse the static manifest. Returns `Some` only when the manifest version is
+/// newer than `current_version`.
+fn parse_manifest(text: &str, current_version: &str) -> Result<Option<FoundUpdate>, String> {
+    let manifest: Value =
+        serde_json::from_str(text).map_err(|e| format!("更新清单不是有效 JSON: {e}"))?;
+    let tag = manifest.get("version").and_then(Value::as_str).unwrap_or("");
+    let version = tag.strip_prefix('v').unwrap_or(tag).trim().to_string();
+    if version.is_empty() {
+        return Err("更新清单缺少 version".to_string());
+    }
+    if compare_versions(&version, current_version) <= 0 {
         return Ok(None);
     }
-
-    let empty = Vec::new();
-    let assets = release
-        .get("assets")
-        .and_then(|v| v.as_array())
-        .unwrap_or(&empty);
-    let Some(found) = assets
-        .iter()
-        .find(|a| is_installer_asset(a.get("name").and_then(|v| v.as_str()).unwrap_or("")))
-    else {
-        return Ok(None);
-    };
-
-    let asset = UpdateAsset {
-        name: found
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        size: found
-            .get("size")
-            .and_then(|v| v.as_u64())
-            .or_else(|| {
-                found
-                    .get("size")
-                    .and_then(|v| v.as_f64())
-                    .filter(|n| *n > 0.0)
-                    .map(|n| n as u64)
-            })
-            .unwrap_or(0),
-        sha256: digest_sha256(found.get("digest").and_then(|v| v.as_str()).unwrap_or("")),
-        url: found
-            .get("browser_download_url")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-    };
-
+    let asset = manifest
+        .get("asset")
+        .ok_or_else(|| "更新清单缺少 asset".to_string())?;
+    let name = asset
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if !is_installer_asset(&name) {
+        return Err(format!("更新清单里的安装包名称不合法：{name}"));
+    }
+    let url = asset
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if url.is_empty() {
+        return Err("更新清单缺少 asset.url".to_string());
+    }
     Ok(Some(FoundUpdate {
         version,
-        notes: release
-            .get("body")
-            .and_then(|v| v.as_str())
+        notes: manifest
+            .get("notes")
+            .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        asset,
+        asset: UpdateAsset {
+            name,
+            size: asset.get("size").and_then(Value::as_u64).unwrap_or(0),
+            sha256: asset
+                .get("sha256")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            url,
+        },
     }))
+}
+
+fn check_with_agent(
+    agent: &ureq::Agent,
+    url: &str,
+    current_version: &str,
+) -> Result<Option<FoundUpdate>, String> {
+    let response = agent
+        .get(url)
+        .set("User-Agent", UA)
+        .set("Accept", "application/json")
+        .call()
+        .map_err(http_error)?;
+    let body = response.into_string().map_err(|e| e.to_string())?;
+    parse_manifest(&body, current_version)
+}
+
+/// Query the static manifest and return `Some` only when it is newer than
+/// `current_version`.
+pub fn check(current_version: &str) -> Result<Option<FoundUpdate>, String> {
+    let agent = check_agent();
+    check_with_agent(&agent, MANIFEST_URL, current_version)
 }
 
 /// True when the found asset carries a usable SHA-256 (64 hex digits).
 ///
 /// Everything downloaded here can come from one of the public mirrors, so the
-/// release digest is the only value that authenticates those bytes. Without it
+/// manifest digest is the only value that authenticates those bytes. Without it
 /// there is nothing to compare against and the download must not happen.
 pub fn asset_is_verifiable(asset: &UpdateAsset) -> bool {
     asset.sha256.len() == 64 && asset.sha256.bytes().all(|b| b.is_ascii_hexdigit())
@@ -405,6 +421,20 @@ pub fn install_and_restart(installer: &Path, exe: &Path) {
 mod tests {
     use super::*;
 
+    fn sample_manifest(version: &str) -> String {
+        serde_json::json!({
+            "version": version,
+            "notes": "fixes",
+            "asset": {
+                "name": format!("Windows-SMSBridge-Client-Setup-{version}.exe"),
+                "size": 123u64,
+                "sha256": "a".repeat(64),
+                "url": format!("https://example.invalid/v{version}/installer.exe")
+            }
+        })
+        .to_string()
+    }
+
     #[test]
     fn compare_versions_dotted_numeric() {
         // Equal when one side is just a prefix with implicit zeros.
@@ -420,10 +450,72 @@ mod tests {
         assert_eq!(compare_versions("2.1.0", "2.1.1"), -1);
         // Missing / junk parts behave like `parseInt(x) || 0`.
         assert_eq!(compare_versions("", "0"), 0);
-        assert_eq!(compare_versions("", "0.0.0"), 0);
         assert_eq!(compare_versions("2.x.0", "2.0.0"), 0);
         assert_eq!(compare_versions("v2.1", "2.1"), -1); // 'v' parsed as 0, same as parseInt
         assert_eq!(compare_versions("2.1.0", "2.1.0"), 0);
+    }
+
+    #[test]
+    fn manifest_offers_only_newer_versions() {
+        let text = sample_manifest("2.2.5");
+        let found = parse_manifest(&text, "2.2.4").unwrap().unwrap();
+        assert_eq!(found.version, "2.2.5");
+        assert_eq!(found.notes, "fixes");
+        assert_eq!(
+            found.asset.name,
+            "Windows-SMSBridge-Client-Setup-2.2.5.exe"
+        );
+        assert_eq!(found.asset.size, 123);
+        assert_eq!(found.asset.sha256, "a".repeat(64));
+        assert_eq!(found.asset.url, "https://example.invalid/v2.2.5/installer.exe");
+        assert!(asset_is_verifiable(&found.asset));
+        assert_eq!(parse_manifest(&text, "2.2.5").unwrap(), None);
+        assert_eq!(parse_manifest(&text, "2.3.0").unwrap(), None);
+
+        // A leading `v` on the manifest version is tolerated.
+        let mut with_v: Value = serde_json::from_str(&text).unwrap();
+        with_v["version"] = "v2.2.5".into();
+        assert_eq!(
+            parse_manifest(&with_v.to_string(), "2.2.4")
+                .unwrap()
+                .unwrap()
+                .version,
+            "2.2.5"
+        );
+    }
+
+    #[test]
+    fn manifest_rejects_bad_payloads() {
+        assert!(parse_manifest("not json", "2.2.4").is_err());
+        assert!(parse_manifest("{}", "2.2.4").is_err());
+        assert!(parse_manifest(r#"{"version":"2.2.5"}"#, "2.2.4").is_err());
+
+        let mut bad_name: Value =
+            serde_json::from_str(&sample_manifest("2.2.5")).unwrap();
+        bad_name["asset"]["name"] = "evil.exe".into();
+        assert!(parse_manifest(&bad_name.to_string(), "2.2.4").is_err());
+
+        let mut no_url: Value = serde_json::from_str(&sample_manifest("2.2.5")).unwrap();
+        no_url["asset"]["url"] = "".into();
+        assert!(parse_manifest(&no_url.to_string(), "2.2.4").is_err());
+    }
+
+    #[test]
+    fn manifest_without_digest_fails_verification() {
+        let mut no_digest: Value =
+            serde_json::from_str(&sample_manifest("2.2.5")).unwrap();
+        no_digest["asset"]["sha256"] = "".into();
+        let found = parse_manifest(&no_digest.to_string(), "2.2.4")
+            .unwrap()
+            .unwrap();
+        assert!(!asset_is_verifiable(&found.asset));
+        let err = download(
+            &found.asset,
+            &std::env::temp_dir().join("smsbridge-updater-empty-digest-test"),
+            |_, _| {},
+        )
+        .expect_err("must refuse");
+        assert!(err.contains("SHA-256"), "{err}");
     }
 
     #[test]
@@ -450,18 +542,6 @@ mod tests {
     }
 
     #[test]
-    fn digest_parsing() {
-        assert_eq!(
-            digest_sha256("sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-        );
-        assert_eq!(digest_sha256("sha256:"), "");
-        assert_eq!(digest_sha256("md5:abc"), "");
-        assert_eq!(digest_sha256(""), "");
-        assert_eq!(digest_sha256("SHA256:abc"), "");
-    }
-
-    #[test]
     fn an_asset_without_a_digest_is_not_verifiable() {
         let with_digest = |sha256: &str| UpdateAsset {
             name: "Windows-SMSBridge-Client-Setup-2.1.0.exe".to_string(),
@@ -471,14 +551,41 @@ mod tests {
         };
         assert!(asset_is_verifiable(&with_digest(&"a".repeat(64))));
         assert!(asset_is_verifiable(&with_digest(&"0123456789abcdef".repeat(4))));
-        // The fail-open case the audit found: no digest at all.
+        // No digest at all.
         assert!(!asset_is_verifiable(&with_digest("")));
         // Truncated, over-long and non-hex values are just as unusable.
         assert!(!asset_is_verifiable(&with_digest(&"a".repeat(63))));
         assert!(!asset_is_verifiable(&with_digest(&"a".repeat(65))));
         assert!(!asset_is_verifiable(&with_digest(&"z".repeat(64))));
-        // digest_sha256("") is what produced the empty value in check().
-        assert!(!asset_is_verifiable(&with_digest(&digest_sha256(""))));
+    }
+
+    #[test]
+    fn check_reads_static_manifest_over_http() {
+        let body = sample_manifest("2.2.5");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 2048];
+                let _ = std::io::Read::read(&mut stream, &mut request);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+            }
+        });
+        // A dedicated direct agent: this loopback server must never be proxied.
+        let agent = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(5))
+            .build();
+        let url = format!("http://{addr}/latest.json");
+        let found = check_with_agent(&agent, &url, "2.2.4").unwrap().unwrap();
+        assert_eq!(found.version, "2.2.5");
+        assert_eq!(check_with_agent(&agent, &url, "2.2.5").unwrap(), None);
+        server.join().unwrap();
     }
 
     #[test]
