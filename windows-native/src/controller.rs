@@ -45,6 +45,8 @@ pub struct UpdateState {
     pub version: String,
     pub notes: String,
     pub checking: bool,
+    pub applying: bool,
+    pub installing: bool,
     pub progress: Option<(u64, u64)>,
     pub error: String,
 }
@@ -247,6 +249,8 @@ impl Controller {
         out.insert("version".into(), json!(update.version));
         out.insert("notes".into(), json!(update.notes));
         out.insert("checking".into(), json!(update.checking));
+        out.insert("applying".into(), json!(update.applying));
+        out.insert("installing".into(), json!(update.installing));
         out.insert(
             "progress".into(),
             match update.progress {
@@ -832,33 +836,34 @@ impl Controller {
 
     // ------------------------------------------------------------- updater
 
-    pub fn run_update_check(&self) -> Value {
+    fn begin_update_check(&self) -> bool {
         let state = &self.state;
         {
             let mut update = state.update.lock().unwrap();
-            if update.checking {
-                drop(update);
-                return self.update_snapshot();
+            if update.checking || update.applying || update.installing {
+                return false;
             }
             update.checking = true;
             update.error.clear();
         }
         self.emit_state_changed("update");
+        true
+    }
 
-        let result = updater::check(crate::core::APP_VERSION);
+    fn finish_update_check(&self, result: Result<Option<updater::FoundUpdate>, String>) {
+        let state = &self.state;
         let found = match result {
             Ok(found) => found,
             Err(err) => {
                 let mut update = state.update.lock().unwrap();
                 *update = UpdateState {
-                    checking: false,
                     error: err,
                     ..Default::default()
                 };
                 *state.update_asset.lock().unwrap() = None;
                 drop(update);
                 self.emit_state_changed("update");
-                return self.update_snapshot();
+                return;
             }
         };
 
@@ -880,21 +885,52 @@ impl Controller {
                         ..Default::default()
                     }
                 };
-                drop(update);
                 *state.update_asset.lock().unwrap() = if verifiable {
                     Some(found.asset)
                 } else {
                     None
                 };
+                drop(update);
             }
             None => {
                 let mut update = state.update.lock().unwrap();
                 *update = UpdateState::default();
-                drop(update);
                 *state.update_asset.lock().unwrap() = None;
+                drop(update);
             }
         }
         self.emit_state_changed("update");
+    }
+
+    pub fn run_update_check(&self) -> Value {
+        if !self.begin_update_check() {
+            return self.update_snapshot();
+        }
+        let result = updater::check(crate::core::APP_VERSION);
+        self.finish_update_check(result);
+        self.update_snapshot()
+    }
+
+    /// Non-blocking check for the native UI: marks `checking` before returning
+    /// so the button can show immediate feedback, then finishes on a worker thread.
+    pub fn start_update_check(&self) -> Value {
+        if !self.begin_update_check() {
+            return self.update_snapshot();
+        }
+        let controller = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("update-check".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let result = updater::check(crate::core::APP_VERSION);
+                controller.finish_update_check(result);
+            });
+        if let Err(err) = spawned {
+            self.finish_update_check(Err(t(
+                "无法开始检查更新：{msg}",
+                &[("msg", &err.to_string())],
+            )));
+        }
         self.update_snapshot()
     }
 
@@ -906,22 +942,31 @@ impl Controller {
         self.update_snapshot()
     }
 
-    pub fn apply_update(&self) -> Result<Value, String> {
+    fn begin_update_apply(&self) -> Result<Option<UpdateAsset>, String> {
+        let asset = self.state.update_asset.lock().unwrap().clone();
         let state = &self.state;
-        let asset = state
-            .update_asset
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| t("没有可用的更新", &[]))?;
-
-        let dir = state.data_dir.join("updates");
-        {
-            let mut update = state.update.lock().unwrap();
-            update.progress = Some((0, asset.size));
+        let mut update = state.update.lock().unwrap();
+        if update.applying || update.installing {
+            return Ok(None);
         }
+        if update.checking {
+            return Err(t("正在检查更新，请稍候", &[]));
+        }
+        let asset = asset.ok_or_else(|| t("没有可用的更新", &[]))?;
+        update.applying = true;
+        update.installing = false;
+        update.error.clear();
+        update.progress = Some((0, asset.size));
+        drop(update);
         self.emit_state_changed("update");
+        Ok(Some(asset))
+    }
 
+    /// Download, verify and launch the installer. Shared by the blocking
+    /// compatibility wrapper and the UI's worker thread.
+    fn run_apply_update(&self, asset: UpdateAsset) -> Result<Value, String> {
+        let state = &self.state;
+        let dir = state.data_dir.join("updates");
         let downloaded = updater::download(&asset, &dir, |done, total| {
             {
                 let mut update = state.update.lock().unwrap();
@@ -934,6 +979,8 @@ impl Controller {
             Ok(file) => file,
             Err(err) => {
                 let mut update = state.update.lock().unwrap();
+                update.applying = false;
+                update.installing = false;
                 update.progress = None;
                 update.error = err.clone();
                 drop(update);
@@ -942,16 +989,72 @@ impl Controller {
             }
         };
 
+        {
+            let mut update = state.update.lock().unwrap();
+            update.applying = false;
+            update.installing = true;
+            update.progress = None;
+            update.error.clear();
+        }
+        self.emit_state_changed("update");
+
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(crate::core::APP_NAME));
-        updater::install_and_restart(&file, &exe);
+        if let Err(err) = updater::install_and_restart(&file, &exe) {
+            let mut update = state.update.lock().unwrap();
+            update.applying = false;
+            update.installing = false;
+            update.progress = None;
+            update.error = err.clone();
+            drop(update);
+            self.emit_state_changed("update");
+            return Err(err);
+        }
 
         state.quitting.store(true, Ordering::SeqCst);
         let platform = self.platform.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
+            // Leave enough time for the final "installing" state to paint.
+            std::thread::sleep(Duration::from_millis(1500));
             platform.quit_application();
         });
         Ok(json!({ "ok": true }))
+    }
+
+    /// Non-blocking download for the native UI. The click returns as soon as
+    /// the download worker is running; progress and failures arrive as events.
+    pub fn start_update_apply(&self) -> Result<Value, String> {
+        let Some(asset) = self.begin_update_apply()? else {
+            return Ok(self.update_snapshot());
+        };
+        let controller = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("update-apply".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let _ = controller.run_apply_update(asset);
+            });
+        if let Err(err) = spawned {
+            let message = t(
+                "无法开始下载更新：{msg}",
+                &[("msg", &err.to_string())],
+            );
+            let mut update = self.state.update.lock().unwrap();
+            update.applying = false;
+            update.installing = false;
+            update.progress = None;
+            update.error = message.clone();
+            drop(update);
+            self.emit_state_changed("update");
+            return Err(message);
+        }
+        Ok(self.update_snapshot())
+    }
+
+    pub fn apply_update(&self) -> Result<Value, String> {
+        let Some(asset) = self.begin_update_apply()? else {
+            return Ok(self.update_snapshot());
+        };
+        self.run_apply_update(asset)
     }
 
     pub fn update_apply(&self) -> Result<Value, String> {
@@ -1312,5 +1415,82 @@ mod tests {
         assert_eq!(sync_interval(-5.0), None);
         assert_eq!(sync_interval(f64::NAN), None);
         assert_eq!(sync_interval(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn update_apply_sets_progress_immediately_and_blocks_parallel_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "windows-native-controller-update-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::new(&dir);
+        let (sink, log) = crate::events::recording_sink();
+        let platform: Arc<dyn Platform> = Arc::new(NoPlatform);
+        let controller = Controller::new(dir.clone(), store, sink, platform);
+
+        assert!(controller.begin_update_check());
+        assert_eq!(controller.update_snapshot()["checking"], true);
+        assert!(!controller.begin_update_check(), "a second check is ignored");
+
+        let found = updater::FoundUpdate {
+            version: "2.2.5".to_string(),
+            notes: "fixes".to_string(),
+            asset: UpdateAsset {
+                name: "Windows-SMSBridge-Client-Setup-2.2.5.exe".to_string(),
+                size: 1_000_000,
+                sha256: "a".repeat(64),
+                url: "https://example.invalid/setup.exe".to_string(),
+            },
+        };
+        controller.finish_update_check(Ok(Some(found)));
+        let snap = controller.update_snapshot();
+        assert_eq!(snap["checking"], false);
+        assert_eq!(snap["available"], true);
+        assert_eq!(snap["version"], "2.2.5");
+        assert_eq!(snap["applying"], false);
+
+        let Some(asset) = controller.begin_update_apply().unwrap() else {
+            panic!("first apply should start");
+        };
+        assert_eq!(asset.size, 1_000_000);
+        let snap = controller.update_snapshot();
+        assert_eq!(snap["applying"], true);
+        assert_eq!(snap["progress"]["done"], 0);
+        assert_eq!(snap["progress"]["total"], 1_000_000);
+
+        assert!(
+            controller.begin_update_apply().unwrap().is_none(),
+            "a second apply is ignored while one is running"
+        );
+        assert!(
+            !controller.begin_update_check(),
+            "checking cannot start while an update is being applied"
+        );
+        assert!(log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "state:changed" && e.payload["reason"] == "update"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_without_asset_cannot_start_apply() {
+        let dir = std::env::temp_dir().join(format!(
+            "windows-native-controller-update-none-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::new(&dir);
+        let (sink, _) = crate::events::recording_sink();
+        let platform: Arc<dyn Platform> = Arc::new(NoPlatform);
+        let controller = Controller::new(dir.clone(), store, sink, platform);
+        assert!(controller.begin_update_apply().is_err());
+        assert_eq!(controller.update_snapshot()["applying"], false);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1427,70 +1427,7 @@ impl NativeApp {
             ui.add_space(14.0);
             design::card_frame(&p, 18).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                design::section_header(
-                    ui,
-                    &p,
-                    Icon::Refresh,
-                    &tl("检查更新", "Check for updates", "アップデートを確認"),
-                );
-                ui.add_space(12.0);
-                let checking = update["checking"].as_bool().unwrap_or(false);
-                if checking {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.add(egui::Spinner::new().size(14.0).color(p.accent));
-                        ui.add(egui::Label::new(
-                            RichText::new(tl(
-                                "正在检查更新…",
-                                "Checking for updates…",
-                                "アップデートを確認中…",
-                            ))
-                            .size(13.0)
-                            .color(p.muted),
-                        ));
-                    });
-                } else if design::button_with_icon(
-                    ui,
-                    &p,
-                    Icon::Refresh,
-                    &tl("检查更新", "Check for updates", "アップデートを確認"),
-                    ButtonKind::Secondary,
-                )
-                .clicked()
-                {
-                    *action = Some(UiAction::CheckUpdate);
-                }
-
-                if update["available"].as_bool().unwrap_or(false) {
-                    ui.add_space(12.0);
-                    design::divider(ui, &p);
-                    let v = update["version"].as_str().unwrap_or("").to_string();
-                    ui.add_space(4.0);
-                    ui.add(egui::Label::new(
-                        RichText::new(i18n::t("发现新版本 {v}", &[("v", &v)]))
-                            .size(14.0)
-                            .color(p.text),
-                    ));
-                    if let Some(notes) = update["notes"].as_str() {
-                        if !notes.is_empty() {
-                            ui.add_space(6.0);
-                            design::wrapped_label(ui, &p, notes, 12.5, p.muted);
-                        }
-                    }
-                    ui.add_space(10.0);
-                    let apply_label = i18n::t("更新到 {v}", &[("v", &v)]);
-                    if design::button_with_icon(
-                        ui,
-                        &p,
-                        Icon::Check,
-                        &apply_label,
-                        ButtonKind::Primary,
-                    )
-                    .clicked()
-                    {
-                        *action = Some(UiAction::ApplyUpdate);
-                    }
-                }
+                update_card(ui, &p, &update, action);
             });
         });
     }
@@ -3064,9 +3001,236 @@ fn paint_message_row(
     bubble
 }
 
+fn update_card(ui: &mut Ui, p: &Palette, update: &Value, action: &mut Option<UiAction>) {
+    design::section_header(
+        ui,
+        p,
+        Icon::Refresh,
+        &tl("检查更新", "Check for updates", "アップデートを確認"),
+    );
+    ui.add_space(12.0);
+    let checking = update["checking"].as_bool().unwrap_or(false);
+    let applying = update["applying"].as_bool().unwrap_or(false);
+    let installing = update["installing"].as_bool().unwrap_or(false);
+    let busy = checking || applying || installing;
+    let update_error = update["error"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let (done, total) = update["progress"]
+        .as_object()
+        .map(|progress| {
+            (
+                progress.get("done").and_then(Value::as_u64).unwrap_or(0),
+                progress.get("total").and_then(Value::as_u64).unwrap_or(0),
+            )
+        })
+        .unwrap_or((0, 0));
+
+    if checking {
+        update_status_row(
+            ui,
+            p,
+            &tl(
+                "正在检查更新…",
+                "Checking for updates…",
+                "アップデートを確認中…",
+            ),
+            None,
+        );
+    } else if applying {
+        let detail = update_progress_label(done, total);
+        update_status_row(ui, p, &tr("正在下载更新…"), Some(&detail));
+        ui.add_space(8.0);
+        update_progress_bar(ui, p, update_progress_fraction(done, total));
+    } else if installing {
+        update_status_row(
+            ui,
+            p,
+            &tr("更新已下载，正在安装并重启…"),
+            None,
+        );
+    } else if design::button_with_icon(
+        ui,
+        p,
+        Icon::Refresh,
+        &tl("检查更新", "Check for updates", "アップデートを確認"),
+        ButtonKind::Secondary,
+    )
+    .clicked()
+    {
+        *action = Some(UiAction::CheckUpdate);
+    }
+
+    if update["available"].as_bool().unwrap_or(false) {
+        ui.add_space(12.0);
+        design::divider(ui, p);
+        let v = update["version"].as_str().unwrap_or("").to_string();
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(
+            RichText::new(i18n::t("发现新版本 {v}", &[("v", &v)]))
+                .size(14.0)
+                .color(p.text),
+        ));
+        if let Some(notes) = update["notes"].as_str() {
+            if !notes.is_empty() {
+                ui.add_space(6.0);
+                design::wrapped_label(ui, p, notes, 12.5, p.muted);
+            }
+        }
+        if !update_error.is_empty() && !busy {
+            ui.add_space(8.0);
+            let error_text = i18n::t("更新失败：{msg}", &[("msg", &update_error)]);
+            design::wrapped_label(ui, p, &error_text, 12.5, p.danger);
+        }
+        if !busy {
+            ui.add_space(10.0);
+            let apply_label = if update_error.is_empty() {
+                i18n::t("更新到 {v}", &[("v", &v)])
+            } else {
+                tr("重试更新")
+            };
+            if design::button_with_icon(
+                ui,
+                p,
+                Icon::Check,
+                &apply_label,
+                ButtonKind::Primary,
+            )
+            .clicked()
+            {
+                *action = Some(UiAction::ApplyUpdate);
+            }
+        }
+    } else if !update_error.is_empty() && !busy {
+        ui.add_space(10.0);
+        let error_text = i18n::t("检查更新失败：{msg}", &[("msg", &update_error)]);
+        design::wrapped_label(ui, p, &error_text, 12.5, p.danger);
+    }
+}
+
+fn update_progress_fraction(done: u64, total: u64) -> f32 {
+    if total == 0 {
+        return 0.0;
+    }
+    (done as f64 / total as f64).clamp(0.0, 1.0) as f32
+}
+
+fn update_progress_label(done: u64, total: u64) -> String {
+    let done_mb = done as f64 / 1_048_576.0;
+    if total > 0 {
+        let total_mb = total as f64 / 1_048_576.0;
+        let percent = update_progress_fraction(done, total) * 100.0;
+        format!("{percent:.0}% · {done_mb:.1} / {total_mb:.1} MB")
+    } else {
+        format!("{done_mb:.1} MB")
+    }
+}
+
+fn update_status_row(ui: &mut Ui, p: &Palette, label: &str, detail: Option<&str>) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.add(egui::Spinner::new().size(14.0).color(p.accent));
+        ui.add(egui::Label::new(
+            RichText::new(label).size(13.0).color(p.muted),
+        ));
+        if let Some(detail) = detail {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add(egui::Label::new(
+                    RichText::new(detail).size(12.0).color(p.muted),
+                ));
+            });
+        }
+    });
+}
+
+fn update_progress_bar(ui: &mut Ui, p: &Palette, fraction: f32) {
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
+    ui.painter().rect_filled(rect, 4.0, p.surface_alt);
+    let fraction = if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if fraction > 0.0 {
+        let width = (rect.width() * fraction).max(4.0).min(rect.width());
+        let fill = Rect::from_min_size(rect.min, Vec2::new(width, rect.height()));
+        ui.painter().rect_filled(fill, 4.0, p.accent);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_progress_text_and_fraction_handle_edges() {
+        assert_eq!(update_progress_fraction(0, 1024), 0.0);
+        assert!((update_progress_fraction(512, 1024) - 0.5).abs() < 1e-6);
+        assert_eq!(update_progress_fraction(2048, 1024), 1.0);
+        assert_eq!(update_progress_fraction(10, 0), 0.0);
+        assert_eq!(update_progress_label(0, 0), "0.0 MB");
+        assert!(update_progress_label(1_048_576, 2_097_152).contains("50%"));
+        assert!(update_progress_label(1_048_576, 2_097_152).contains("1.0 / 2.0 MB"));
+        assert!(update_progress_label(0, 1_048_576).contains("0%"));
+        assert!(update_progress_label(2_097_152, 1_048_576).contains("100%"));
+    }
+
+    #[test]
+    fn update_card_renders_every_state_and_theme() {
+        let notes = "This release fixes the update button feedback. ".repeat(6);
+        let cases = [
+            json!({}),
+            json!({ "checking": true }),
+            json!({
+                "available": true,
+                "version": "2.2.5",
+                "notes": notes,
+            }),
+            json!({
+                "available": true,
+                "version": "2.2.5",
+                "notes": notes,
+                "applying": true,
+                "progress": { "done": 1_048_576u64, "total": 2_494_493u64 },
+            }),
+            json!({
+                "available": true,
+                "version": "2.2.5",
+                "installing": true,
+            }),
+            json!({
+                "available": true,
+                "version": "2.2.5",
+                "error": "HTTP 404",
+            }),
+            json!({ "error": "更新清单缺少 asset" }),
+        ];
+        for theme in ThemeChoice::ALL {
+            let p = design::palette(theme);
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(700.0, 2000.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                for case in &cases {
+                    let mut action = None;
+                    design::card_frame(&p, 18).show(ui, |ui| {
+                        ui.set_width(600.0);
+                        update_card(ui, &p, case, &mut action);
+                    });
+                    assert!(action.is_none(), "render-only pass should not click");
+                }
+            });
+            output.textures_delta.clear();
+        }
+    }
 
     #[test]
     fn version_badge_stays_a_compact_pill_inside_the_header_row() {

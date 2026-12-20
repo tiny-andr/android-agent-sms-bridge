@@ -900,6 +900,9 @@ struct NativeApp {
     sidebar_motion: pages::SidebarMotion,
     notice_closing: Option<Instant>,
     window_focused: bool,
+    /// User-initiated update work whose outcome still needs a notice.
+    pending_update_check: bool,
+    pending_update_apply: bool,
 }
 
 impl NativeApp {
@@ -1018,6 +1021,8 @@ impl NativeApp {
             sidebar_motion: pages::SidebarMotion::default(),
             notice_closing: None,
             window_focused: false,
+            pending_update_check: false,
+            pending_update_apply: false,
         };
         motion::refresh();
         app.reload();
@@ -1151,12 +1156,46 @@ impl NativeApp {
         }
         if changed {
             self.reload();
+            self.observe_update_outcome();
             if self.theme != old_theme {
                 // The palette cross-fade starts on the next frame.
                 ctx.request_repaint();
             }
             if (self.ui_scale - old_scale).abs() > f64::EPSILON {
                 apply_ui_zoom(ctx, self.ui_scale);
+            }
+        }
+    }
+
+    /// Turns the finished worker state into one clear notice per user click.
+    /// Startup checks do not set a pending flag, so they stay quiet.
+    fn observe_update_outcome(&mut self) {
+        let update = self.snapshot["app"]["update"].clone();
+        let checking = update["checking"].as_bool().unwrap_or(false);
+        let applying = update["applying"].as_bool().unwrap_or(false);
+        let installing = update["installing"].as_bool().unwrap_or(false);
+        let error = update["error"].as_str().unwrap_or("").trim().to_string();
+
+        if self.pending_update_check && !checking {
+            self.pending_update_check = false;
+            if !error.is_empty() {
+                let text = i18n::t("检查更新失败：{msg}", &[("msg", &error)]);
+                self.set_notice(false, text);
+            } else if update["available"].as_bool().unwrap_or(false) {
+                let version = update["version"].as_str().unwrap_or("");
+                self.set_notice(true, i18n::t("发现新版本 {v}", &[("v", version)]));
+            } else {
+                self.set_notice(true, tr("已是最新版本"));
+            }
+        }
+        if self.pending_update_apply {
+            if installing {
+                self.pending_update_apply = false;
+                self.set_notice(true, tr("更新已下载，正在安装并重启…"));
+            } else if !applying && !error.is_empty() {
+                self.pending_update_apply = false;
+                let text = i18n::t("更新失败：{msg}", &[("msg", &error)]);
+                self.set_notice(false, text);
             }
         }
     }
@@ -1754,27 +1793,19 @@ impl NativeApp {
                 self.reload();
             }
             UiAction::CheckUpdate => {
-                let _ = self.controller.run_update_check();
+                let _ = self.controller.start_update_check();
                 self.reload();
-                let update = &self.snapshot["app"]["update"];
-                if let Some(error) = update.get("error").and_then(Value::as_str) {
-                    if !error.is_empty() {
-                        let text = i18n::t("检查更新失败：{msg}", &[("msg", error)]);
-                        self.set_notice(false, text);
-                    }
-                } else if update
-                    .get("available")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-                {
-                    let version = update.get("version").and_then(Value::as_str).unwrap_or("");
-                    self.set_notice(true, i18n::t("发现新版本 {v}", &[("v", version)]));
-                } else {
-                    self.set_notice(true, tr("已是最新版本"));
-                }
+                self.pending_update_check = true;
+                self.observe_update_outcome();
+                ctx.request_repaint();
             }
-            UiAction::ApplyUpdate => match self.controller.update_apply() {
-                Ok(_) => self.set_notice(true, tr("正在下载更新…")),
+            UiAction::ApplyUpdate => match self.controller.start_update_apply() {
+                Ok(_) => {
+                    self.reload();
+                    self.pending_update_apply = true;
+                    self.observe_update_outcome();
+                    ctx.request_repaint();
+                }
                 Err(error) => self.set_notice(false, error),
             },
             UiAction::OpenDataDir => match self.controller.app_open_data_dir() {

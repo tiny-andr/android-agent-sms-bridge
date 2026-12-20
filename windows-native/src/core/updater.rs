@@ -50,6 +50,8 @@ use std::time::Duration;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::core::i18n::t;
+
 /// Static release manifest (a release asset, not the GitHub REST API).
 const MANIFEST_URL: &str =
     "https://github.com/tiny-andr/android-agent-sms-bridge/releases/latest/download/latest.json";
@@ -389,7 +391,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 /// Runs the NSIS installer silently, then reopens the app. The installer cannot
 /// replace files while we hold them, so it waits for this process to exit first;
 /// the caller is expected to quit right after this returns.
-pub fn install_and_restart(installer: &Path, exe: &Path) {
+pub fn install_and_restart(installer: &Path, exe: &Path) -> Result<(), String> {
     let cmd = format!(
         "timeout /t 2 /nobreak >nul & \"{}\" /S & start \"\" \"{}\"",
         installer.display(),
@@ -412,8 +414,15 @@ pub fn install_and_restart(installer: &Path, exe: &Path) {
     match command.spawn() {
         Ok(_child) => {
             // Detached: do not wait, do not kill on drop (std never does).
+            Ok(())
         }
-        Err(err) => eprintln!("[updater] failed to start installer: {err}"),
+        Err(err) => {
+            eprintln!("[updater] failed to start installer: {err}");
+            Err(t(
+                "无法启动安装程序：{msg}",
+                &[("msg", &err.to_string())],
+            ))
+        }
     }
 }
 
