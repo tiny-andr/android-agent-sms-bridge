@@ -13,7 +13,8 @@
 param(
     [switch]$Android,
     [switch]$Windows,
-    [switch]$Reader
+    [switch]$Reader,
+    [string]$Notes = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,6 +25,10 @@ if (-not $Android -and -not $Windows -and -not $Reader) { $Android = $true; $Win
 if ($Reader) { $Android = $true }
 
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
+$androidApk = ''
+$androidVersion = ''
+$androidClientApk = ''
+$androidClientVersion = ''
 
 if ($Android) {
     $gradle = Join-Path $root 'android\gradlew.bat'
@@ -39,7 +44,9 @@ if ($Android) {
     $apk = Get-ChildItem (Join-Path $root 'android\app\build\outputs\apk\release\*.apk') |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $version = (Select-String -Path (Join-Path $root 'android\app\build.gradle.kts') -Pattern 'versionName\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-    Copy-Item $apk.FullName (Join-Path $dist "SMSBridge-Server-Android-$version.apk") -Force
+    Copy-Item -LiteralPath $apk.FullName -Destination (Join-Path $dist "SMSBridge-Server-Android-$version.apk") -Force
+    $androidApk = Join-Path $dist "SMSBridge-Server-Android-$version.apk"
+    $androidVersion = $version
     Write-Host "  -> dist\SMSBridge-Server-Android-$version.apk"
 
     Write-Host '== Android (reader) =='
@@ -49,13 +56,15 @@ if ($Android) {
     $readerApk = Get-ChildItem (Join-Path $root 'android\client\build\outputs\apk\release\*.apk') |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $readerVersion = (Select-String -Path (Join-Path $root 'android\client\build.gradle.kts') -Pattern 'versionName\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-    Copy-Item $readerApk.FullName (Join-Path $dist "SMSBridge-Client-Android-$readerVersion.apk") -Force
+    $androidClientApk = Join-Path $dist "SMSBridge-Client-Android-$readerVersion.apk"
+    Copy-Item -LiteralPath $readerApk.FullName -Destination $androidClientApk -Force
+    $androidClientVersion = $readerVersion
     Write-Host "  -> dist\SMSBridge-Client-Android-$readerVersion.apk"
 }
 
 if ($Windows) {
     Write-Host '== Windows =='
-    & (Join-Path $root 'windows-native\scripts\build-native.ps1') -DistDir $dist
+    & (Join-Path $root 'windows-native\scripts\build-native.ps1') -DistDir $dist -Notes $Notes -AndroidApk $androidApk -AndroidVersion $androidVersion -AndroidClientApk $androidClientApk -AndroidClientVersion $androidClientVersion
     if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
 }
 

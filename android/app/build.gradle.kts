@@ -23,8 +23,8 @@ android {
         applicationId = "com.tinyandr.smsbridge"
         minSdk = 34
         targetSdk = 36
-        versionCode = 11
-        versionName = "2.2.3"
+        versionCode = 12
+        versionName = "2.2.5"
     }
 
     signingConfigs {
@@ -116,6 +116,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":updater"))
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

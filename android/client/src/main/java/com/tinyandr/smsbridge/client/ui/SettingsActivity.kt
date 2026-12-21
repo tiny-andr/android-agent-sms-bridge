@@ -36,6 +36,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivitySettingsBinding
     private lateinit var repo: AppRepository
+    private lateinit var updateUi: UpdateUi
 
     private var current: Settings = Settings()
     private var rendering = false
@@ -75,8 +76,13 @@ class SettingsActivity : AppCompatActivity() {
         applySystemBarPadding(binding.root)
 
         repo = AppContainer.repository(this)
+        updateUi = UpdateUi(this)
         binding.btnBack.setOnClickListener { finish() }
         binding.tvVersion.text = getString(R.string.about_version, BuildConfig.VERSION_NAME)
+        binding.btnCheckUpdate.setOnClickListener {
+            Render.toast(this, getString(R.string.update_checking))
+            updateUi.check(silent = false)
+        }
         binding.btnRepo.setOnClickListener { AboutDialog.openRepo(this) }
         binding.btnExport.setOnClickListener { csvLauncher.launch(CsvExport.fileName("sms-export")) }
         binding.btnClear.setOnClickListener { confirmClear() }

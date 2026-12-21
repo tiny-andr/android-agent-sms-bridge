@@ -22,8 +22,8 @@ Each release carries three artifacts, named by role:
 | `SMSBridge-Client-Android-x.y.z.apk` | reader app for a second phone |
 | `Windows-SMSBridge-Client-Setup-x.y.z.exe` | Windows desktop client |
 
-The bridge app and the Windows client update themselves from this repository's releases; the
-reader APK is installed by hand (same signature updates in place).
+The bridge app, the reader app and the Windows client all update themselves from this
+repository's releases (same signature updates in place).
 
 ```
 ┌─────────────┐    HTTP + HMAC-SHA256    ┌──────────────┐

@@ -205,4 +205,17 @@
     <string name="about_repo_url" translatable="false">https://github.com/tiny-andr/android-agent-sms-bridge</string>
     <string name="about_security">Transport: HTTPS with a pinned self-signed certificate (TOFU) plus HMAC-SHA256 request signatures. This app never reads the SMS database of the phone you are holding — it only talks to the paired server.</string>
     <string name="about_storage">Credentials are stored encrypted on this phone; the message cache never leaves it.</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_found">Version %1$s is available</string>
+    <string name="update_size">Package %1$d MB</string>
+    <string name="update_action">Update</string>
+    <string name="update_later">Later</string>
+    <string name="update_retry">Retry</string>
+    <string name="update_downloading">Downloading %1$d%%</string>
+    <string name="update_downloaded_kb">Downloaded %1$d KB</string>
+    <string name="update_opening_installer">Opening the system installer…</string>
+    <string name="update_failed">Update failed: %1$s</string>
+    <string name="update_latest">You are on the latest version</string>
+    <string name="update_allow_install">Allow this app to install unknown apps, then try again</string>
 </resources>

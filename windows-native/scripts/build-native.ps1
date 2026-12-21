@@ -1,6 +1,10 @@
 param(
     [string]$DistDir = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'dist'),
     [string]$Notes = '',
+    [string]$AndroidApk = '',
+    [string]$AndroidVersion = '',
+    [string]$AndroidClientApk = '',
+    [string]$AndroidClientVersion = '',
     [switch]$SkipBuild
 )
 
@@ -46,9 +50,11 @@ $sha = (Get-FileHash $outfile -Algorithm SHA256).Hash.ToLowerInvariant()
 $leaf = Split-Path -Leaf $outfile
 Set-Content -Path "$outfile.sha256" -Value "$sha  $leaf" -Encoding ascii
 
-# Static version manifest read by the Windows updater
-# (releases/latest/download/latest.json on GitHub). Upload it as a release
-# asset together with the installer.
+# Static version manifest shared by the Windows updater (top-level version,
+# notes, asset), the Android server updater (android entry) and the Android
+# reader updater (androidClient entry). All read it from
+# releases/latest/download/latest.json on GitHub. Upload it as a release asset
+# together with the installer and both APKs.
 $updateManifest = [ordered]@{
     version = $version
     notes   = $Notes
@@ -58,6 +64,43 @@ $updateManifest = [ordered]@{
         sha256 = $sha
         url    = "https://github.com/tiny-andr/android-agent-sms-bridge/releases/download/v$version/$leaf"
     }
+}
+
+function Add-ApkManifestEntry {
+    param(
+        [string]$Key,
+        [string]$ApkPath,
+        [string]$ApkVersion,
+        [string]$NamePattern
+    )
+    if (-not (Test-Path -LiteralPath $ApkPath -PathType Leaf)) {
+        throw "missing Android APK: $ApkPath"
+    }
+    $apkItem = Get-Item -LiteralPath $ApkPath
+    $apkLeaf = $apkItem.Name
+    $ver = $ApkVersion.Trim().TrimStart('v')
+    if (-not $ver -and $apkLeaf -match $NamePattern) { $ver = $Matches[1] }
+    if (-not $ver) { throw "missing version for Android APK: $apkLeaf" }
+    $apkSha = (Get-FileHash -LiteralPath $apkItem.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    # Every entry points at the release being published (the Windows version's
+    # tag). Android version names can lag behind the tag.
+    $updateManifest[$Key] = [ordered]@{
+        version = $ver
+        notes   = $Notes
+        name    = $apkLeaf
+        size    = $apkItem.Length
+        sha256  = $apkSha
+        url     = "https://github.com/tiny-andr/android-agent-sms-bridge/releases/download/v$version/$apkLeaf"
+    }
+}
+
+if ($AndroidApk) {
+    Add-ApkManifestEntry -Key 'android' -ApkPath $AndroidApk -ApkVersion $AndroidVersion `
+        -NamePattern '^SMSBridge-Server-Android-(.+)\.apk$'
+}
+if ($AndroidClientApk) {
+    Add-ApkManifestEntry -Key 'androidClient' -ApkPath $AndroidClientApk -ApkVersion $AndroidClientVersion `
+        -NamePattern '^SMSBridge-Client-Android-(.+)\.apk$'
 }
 $manifestPath = Join-Path $DistDir 'latest.json'
 $updateManifest | ConvertTo-Json -Depth 4 | Set-Content -Path $manifestPath -Encoding utf8NoBOM

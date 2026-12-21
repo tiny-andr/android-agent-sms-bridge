@@ -21,7 +21,7 @@
 | `SMSBridge-Client-Android-x.y.z.apk` | 查短信客户端（装在第二台手机上） |
 | `Windows-SMSBridge-Client-Setup-x.y.z.exe` | Windows 桌面客户端 |
 
-服务端 App 和 Windows 客户端从本仓库 Release 自动更新；查短信 APK 手动安装（同签名可原地覆盖升级，数据保留）。
+服务端 App、查短信 App 和 Windows 客户端都从本仓库 Release 自动更新（同签名可原地覆盖升级，数据保留）。
 
 ```
 ┌─────────────┐    HTTP + HMAC-SHA256    ┌──────────────┐

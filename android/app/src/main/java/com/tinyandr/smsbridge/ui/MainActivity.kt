@@ -19,7 +19,8 @@ import androidx.core.os.LocaleListCompat
 import com.tinyandr.smsbridge.BuildConfig
 import com.tinyandr.smsbridge.R
 import com.tinyandr.smsbridge.SmsBridge
-import com.tinyandr.smsbridge.data.UpdateManager
+import com.tinyandr.smsbridge.updater.UpdateManager
+import com.tinyandr.smsbridge.updater.UpdateRelease
 import com.tinyandr.smsbridge.databinding.ActivityMainBinding
 import com.tinyandr.smsbridge.service.BridgeService
 import java.net.Inet4Address
@@ -31,7 +32,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var updater: UpdateManager
     private var suppressSwitch = false
     private var askedOnce = false
-    private var pendingRelease: UpdateManager.Release? = null
+    private var pendingRelease: UpdateRelease? = null
     private var updating = false
 
     private val smsPermLauncher = registerForActivityResult(
@@ -54,7 +55,12 @@ class MainActivity : AppCompatActivity() {
         b = ActivityMainBinding.inflate(layoutInflater)
         setContentView(b.root)
         applySystemBarPadding(b.root)
-        updater = UpdateManager(this)
+        updater = UpdateManager(
+            this,
+            BuildConfig.VERSION_NAME,
+            "android",
+            "SMSBridge-Server-Android-"
+        )
 
         b.swService.setOnCheckedChangeListener { _, checked ->
             if (suppressSwitch) return@setOnCheckedChangeListener
@@ -84,7 +90,7 @@ class MainActivity : AppCompatActivity() {
     fun checkForUpdate(force: Boolean) {
         if (updating) return
         Thread {
-            val outcome = updater.check(force)
+            val outcome = updater.check()
             runOnUiThread {
                 val rel = outcome.release
                 if (rel != null) {

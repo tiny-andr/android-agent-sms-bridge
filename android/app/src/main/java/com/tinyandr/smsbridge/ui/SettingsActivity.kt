@@ -5,9 +5,10 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import com.tinyandr.smsbridge.BuildConfig
 import com.tinyandr.smsbridge.R
 import com.tinyandr.smsbridge.SmsBridge
-import com.tinyandr.smsbridge.data.UpdateManager
+import com.tinyandr.smsbridge.updater.UpdateManager
 import com.tinyandr.smsbridge.databinding.ActivitySettingsBinding
 import com.tinyandr.smsbridge.service.BridgeService
 
@@ -31,7 +32,12 @@ class SettingsActivity : AppCompatActivity() {
         b.btnCheckUpdate.isEnabled = false
         Toast.makeText(this, getString(R.string.update_checking), Toast.LENGTH_SHORT).show()
         Thread {
-            val outcome = UpdateManager(this).check(force = true)
+            val outcome = UpdateManager(
+                this,
+                BuildConfig.VERSION_NAME,
+                "android",
+                "SMSBridge-Server-Android-"
+            ).check()
             runOnUiThread {
                 b.btnCheckUpdate.isEnabled = true
                 if (outcome.release != null) {

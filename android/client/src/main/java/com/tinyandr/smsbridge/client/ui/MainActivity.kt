@@ -54,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     private var deviceSignature: String = ""
     private var simSignature: String = ""
     private var autoSyncDone = false
+    private lateinit var updateUi: UpdateUi
     private val filterChips = LinkedHashMap<MsgFilter, TextView>()
 
     private val pairLauncher = registerForActivityResult(
@@ -87,6 +88,7 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         applySystemBarPadding(binding.root)
+        updateUi = UpdateUi(this)
 
         adapter = ConversationAdapter { conversation -> openThread(conversation) }
         binding.rvConversations.layoutManager = LinearLayoutManager(this)
@@ -157,7 +159,10 @@ class MainActivity : AppCompatActivity() {
             appliedTheme = theme
             appliedLang = lang
             recreate()
+            return
         }
+        // Same as the Windows client: every launch reads the static manifest.
+        updateUi.check(silent = true)
     }
 
     /* ───────────────────────────── rendering ───────────────────────────── */

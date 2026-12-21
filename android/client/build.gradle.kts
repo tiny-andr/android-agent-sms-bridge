@@ -31,8 +31,8 @@ android {
         targetSdk = 36
         // The client follows the repository release version, so one release
         // tag carries all three artifacts (power-of-ten versionCode).
-        versionCode = 223
-        versionName = "2.2.3"
+        versionCode = 225
+        versionName = "2.2.5"
     }
 
     signingConfigs {
@@ -108,6 +108,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":updater"))
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

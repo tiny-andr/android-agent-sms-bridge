@@ -70,16 +70,16 @@ android\client\build\outputs\apk\debug\client-debug.apk
 gradle -p android :client:assembleRelease --no-daemon
 
 # 或者用仓库根目录的打包脚本，直接落到 dist\
-.\build.ps1 -Reader          # -> dist\SMSBridge-Client-Android-2.2.3.apk
+.\build.ps1 -Reader          # -> dist\SMSBridge-Client-Android-2.2.5.apk
 ```
 
-版本号跟随仓库大版本（当前 `2.2.3`，`versionCode = 223`），与另外两个产物同一 Release 发布：
+版本号跟随仓库大版本（当前 `2.2.5`，`versionCode = 225`），与另外两个产物同一 Release 发布：
 
 | 产物 | 说明 |
 |---|---|
-| `SMSBridge-Server-Android-2.2.3.apk` | 服务端 App |
-| `SMSBridge-Client-Android-2.2.3.apk` | 本文档说的查短信客户端 |
-| `Windows-SMSBridge-Client-Setup-2.2.3.exe` | Windows 客户端 |
+| `SMSBridge-Server-Android-2.2.5.apk` | 服务端 App |
+| `SMSBridge-Client-Android-2.2.5.apk` | 本文档说的查短信客户端 |
+| `Windows-SMSBridge-Client-Setup-2.2.5.exe` | Windows 客户端 |
 
 ## 6. 验证（测试）
 

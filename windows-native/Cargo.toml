@@ -1,6 +1,6 @@
 [package]
 name = "windows-native"
-version = "2.2.4"
+version = "2.2.5"
 edition = "2021"
 publish = false
 description = "Native Windows client for the Android SMS bridge (短信桥)"
