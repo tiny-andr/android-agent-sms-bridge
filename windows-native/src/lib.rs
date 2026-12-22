@@ -11,6 +11,8 @@ pub mod events;
 pub mod platform;
 pub mod platform_win;
 pub mod query;
+#[cfg(feature = "test-control")]
+pub mod test_control;
 pub mod ui;
 
 pub use core::*;

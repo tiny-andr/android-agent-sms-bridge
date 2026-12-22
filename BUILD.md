@@ -110,6 +110,51 @@ adb install -r android/client/build/outputs/apk/debug/client-debug.apk
 Design notes, the Windows-client parity matrix and the intentional differences are in
 [docs/android-client.md](docs/android-client.md).
 
+## Tests (no phone, no GUI clicking)
+
+Android server unit tests run on a plain JVM against the production protocol
+code (`BridgeApi` / `RequestAuthenticator` via an in-memory backend); the test
+dependencies are `testImplementation` only, and no test port or component is
+added to the APK. They still go through `preBuild`, so the git-ignored TLS
+certificate is a prerequisite — generate it once (this also overwrites
+`mcp/smsbridge-cert.pem`, which is git-ignored in this tree):
+
+```bash
+python android/tools/gen_cert.py
+gradle -p android :app:testDebugUnitTest
+gradle -p android :app:testDebugUnitTest --tests "com.tinyandr.smsbridge.http.*"
+gradle -p android :app:assembleDebug :client:assembleDebug :client:testDebugUnitTest :updater:testDebugUnitTest
+```
+
+The reader tests (`:client:testDebugUnitTest`) and updater tests
+(`:updater:testDebugUnitTest`) need no TLS keystore and no device.
+
+Windows native tests: the default `cargo test` covers the existing controller
+and store suites. The opt-in test-control surface is a Cargo feature
+(`test-control`, **not** in default features); only a build with that feature
+understands `--test-mode`, and a default/release build exits 64 with
+`smsbridge: test_control_unavailable`:
+
+```powershell
+# existing regression suite (feature off)
+cargo test --manifest-path windows-native/Cargo.toml
+# test-control unit/integration tests + hidden test build
+cargo test --manifest-path windows-native/Cargo.toml --features test-control
+cargo build --manifest-path windows-native/Cargo.toml --features test-control
+# black-box smoke: isolated temp dir, loopback 127.0.0.1, random token
+python windows-native\scripts\test-control-smoke.py --exe windows-native\target\debug\windows-native.exe
+# gates incl. no-focus/foreground check, stderr redaction, concurrency, cleanup,
+# and the release binary check (no /test/v1 strings, --test-mode exits 64)
+cargo build --release --manifest-path windows-native/Cargo.toml
+pwsh -NoProfile -File windows-native\scripts\test-control-gates.ps1 `
+  -Exe windows-native\target\debug\windows-native.exe `
+  -ReleaseExe windows-native\target\release\windows-native.exe
+```
+
+Contract, HTTP JSON, action whitelist, redaction rules, Android resource-ID
+locators and rollback notes are in [docs/testing.md](docs/testing.md). Release
+artifacts and the server/reader APK signing flow above are unchanged.
+
 ## For AI agents
 
 If you are an agent and this machine has no Android toolchain, **set it up yourself** instead of

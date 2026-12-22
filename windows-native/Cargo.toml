@@ -6,6 +6,12 @@ publish = false
 description = "Native Windows client for the Android SMS bridge (短信桥)"
 license = "MIT"
 
+[features]
+# Default release builds contain no test-control module, port or flag handling.
+# Only explicit test builds pass `--features test-control` and `--test-mode`.
+default = []
+test-control = []
+
 [dependencies]
 eframe = { version = "=0.38.1", default-features = false, features = ["glow", "system_fonts", "clipboard"] }
 tray-icon = { version = "0.28.0", default-features = false }

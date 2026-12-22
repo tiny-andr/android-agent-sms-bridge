@@ -26,7 +26,22 @@ use crate::query::{ConversationSummary, DateRange, SimOption, ViewCounts, ViewFi
 mod design;
 mod motion;
 mod pages;
+#[cfg(feature = "test-control")]
+mod test_control;
 use design::Palette;
+
+/// Fixed stderr line and exit status when a build without the `test-control`
+/// feature is started with `--test-mode`.
+pub const TEST_CONTROL_UNAVAILABLE_MESSAGE: &str = "smsbridge: test_control_unavailable";
+pub const TEST_CONTROL_UNAVAILABLE_EXIT: i32 = 64;
+
+/// Pure guard for builds without the `test-control` feature: `--test-mode`
+/// maps to exit code 64; every other argument list stays on the production path.
+pub fn test_mode_unavailable_guard(args: &[String]) -> Option<i32> {
+    args.iter()
+        .any(|arg| arg == "--test-mode")
+        .then_some(TEST_CONTROL_UNAVAILABLE_EXIT)
+}
 
 pub const WINDOW_TITLE: &str = "Windows SMS Bridge";
 const TOAST_WINDOW_TITLE: &str = "Windows SMS Bridge Toast";
@@ -539,6 +554,18 @@ enum Page {
     AddPhone,
 }
 
+#[cfg(feature = "test-control")]
+impl Page {
+    fn name(self) -> &'static str {
+        match self {
+            Page::Main => "main",
+            Page::Settings => "settings",
+            Page::Devices => "devices",
+            Page::AddPhone => "add_phone",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum AddTab {
     #[default]
@@ -903,6 +930,12 @@ struct NativeApp {
     /// User-initiated update work whose outcome still needs a notice.
     pending_update_check: bool,
     pending_update_apply: bool,
+    /// True only for `--test-mode`: no tray, no titlebar writes, no focus.
+    test_mode: bool,
+    #[cfg(feature = "test-control")]
+    test_rx: Option<Receiver<test_control::TestCommand>>,
+    #[cfg(feature = "test-control")]
+    action_seq: u64,
 }
 
 impl NativeApp {
@@ -911,12 +944,14 @@ impl NativeApp {
         controller: Arc<Controller>,
         rx: Receiver<AppEvent>,
         toast_queue: ToastQueue,
+        test_mode: bool,
+        #[cfg(feature = "test-control")] test_rx: Option<Receiver<test_control::TestCommand>>,
     ) -> Self {
         let tray_events: Arc<std::sync::Mutex<Vec<String>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let frame_activity = Arc::new(AtomicU64::new(0));
         #[cfg(windows)]
-        {
+        if !test_mode {
             let activity = frame_activity.clone();
             std::thread::spawn(move || {
                 let mut last = 0u64;
@@ -941,35 +976,38 @@ impl NativeApp {
                 }
             });
         }
-        {
-            let queue = tray_events.clone();
-            let repaint_ctx = cc.egui_ctx.clone();
-            let handler: tray_icon::menu::MenuEventHandler = Arc::new(move |event: tray_icon::menu::MenuEvent| {
-                if let Ok(mut events) = queue.lock() {
-                    events.push(event.id.0.clone());
-                }
-                repaint_ctx.request_repaint();
-            });
-            tray_icon::menu::MenuEvent::set_event_handler(Some(handler));
-        }
-        {
-            let queue = tray_events.clone();
-            let repaint_ctx = cc.egui_ctx.clone();
-            tray_icon::TrayIconEvent::set_event_handler(Some(
-                move |event: tray_icon::TrayIconEvent| {
-                    if let tray_icon::TrayIconEvent::Click {
-                        button: tray_icon::MouseButton::Left,
-                        button_state: tray_icon::MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
+        if !test_mode {
+            {
+                let queue = tray_events.clone();
+                let repaint_ctx = cc.egui_ctx.clone();
+                let handler: tray_icon::menu::MenuEventHandler =
+                    Arc::new(move |event: tray_icon::menu::MenuEvent| {
                         if let Ok(mut events) = queue.lock() {
-                            events.push("tray:click".to_string());
+                            events.push(event.id.0.clone());
                         }
                         repaint_ctx.request_repaint();
-                    }
-                },
-            ));
+                    });
+                tray_icon::menu::MenuEvent::set_event_handler(Some(handler));
+            }
+            {
+                let queue = tray_events.clone();
+                let repaint_ctx = cc.egui_ctx.clone();
+                tray_icon::TrayIconEvent::set_event_handler(Some(
+                    move |event: tray_icon::TrayIconEvent| {
+                        if let tray_icon::TrayIconEvent::Click {
+                            button: tray_icon::MouseButton::Left,
+                            button_state: tray_icon::MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            if let Ok(mut events) = queue.lock() {
+                                events.push("tray:click".to_string());
+                            }
+                            repaint_ctx.request_repaint();
+                        }
+                    },
+                ));
+            }
         }
         let mut app = Self {
             controller,
@@ -1023,6 +1061,11 @@ impl NativeApp {
             window_focused: false,
             pending_update_check: false,
             pending_update_apply: false,
+            test_mode,
+            #[cfg(feature = "test-control")]
+            test_rx,
+            #[cfg(feature = "test-control")]
+            action_seq: 0,
         };
         motion::refresh();
         app.reload();
@@ -1100,6 +1143,11 @@ impl NativeApp {
     /// shell. The registry is only touched when the theme actually changes;
     /// this never creates a paint loop or a persistent allocation.
     fn sync_titlebar_theme(&mut self) {
+        #[cfg(feature = "test-control")]
+        if self.test_mode {
+            // Never touch another window's DWM attributes in test mode.
+            return;
+        }
         #[cfg(windows)]
         if self.titlebar_theme != Some(self.theme) {
             let p = self.theme.palette();
@@ -1227,6 +1275,10 @@ impl NativeApp {
     }
 
     fn sync_tray(&mut self) {
+        if self.test_mode {
+            // Test mode never installs a tray icon.
+            return;
+        }
         let signature = self.tray_signature_value();
         if self.tray.is_some() && signature == self.tray_signature {
             return;
@@ -2066,6 +2118,28 @@ fn main_window_usable_client_area() -> Option<toast::WorkArea> {
 
 impl eframe::App for NativeApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(feature = "test-control")]
+        if self.test_mode {
+            // eframe forces the root window visible after its first rendered
+            // frame (post_rendering). Keep it hidden for the whole test run:
+            // no window is ever shown, so nothing can flash or be activated.
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(false));
+            // Hidden test window: commands arrive over loopback HTTP and are
+            // executed here, on the app/UI thread, through the same UiAction
+            // paths the real widgets use. No tray events, no focus, no input.
+            loop {
+                let command = self
+                    .test_rx
+                    .as_ref()
+                    .and_then(|rx| rx.try_recv().ok());
+                let Some(command) = command else { break };
+                self.handle_test_command(ctx, command);
+            }
+            // Keep the hidden event loop ticking so queued commands are
+            // picked up even if a repaint request races with startup.
+            ctx.request_repaint_after(Duration::from_millis(50));
+            return;
+        }
         // A hidden eframe app skips App::ui(). Tray Quit still must be consumed.
         let mut dirty = self.drain_tray_events();
         let now = chrono::Local::now();
@@ -2399,6 +2473,53 @@ impl Platform for DesktopPlatform {
 
 /// Entry point for the native main window.
 pub fn run() -> eframe::Result<()> {
+    #[cfg(feature = "test-control")]
+    {
+        match crate::test_control::TestConfig::from_process() {
+            Ok(crate::test_control::TestLaunch::Production) => {}
+            Ok(crate::test_control::TestLaunch::Test(config)) => {
+                return run_test_mode(config);
+            }
+            Err(err) => {
+                eprintln!("smsbridge: {}", err.code);
+                std::process::exit(err.exit_code);
+            }
+        }
+    }
+    #[cfg(not(feature = "test-control"))]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if test_mode_unavailable_guard(&args).is_some() {
+            eprintln!("{TEST_CONTROL_UNAVAILABLE_MESSAGE}");
+            std::process::exit(TEST_CONTROL_UNAVAILABLE_EXIT);
+        }
+    }
+    run_production()
+}
+
+#[cfg(feature = "test-control")]
+fn new_app(
+    cc: &eframe::CreationContext<'_>,
+    controller: Arc<Controller>,
+    rx: Receiver<AppEvent>,
+    toast_queue: ToastQueue,
+) -> NativeApp {
+    NativeApp::new(cc, controller, rx, toast_queue, false, None)
+}
+
+#[cfg(not(feature = "test-control"))]
+fn new_app(
+    cc: &eframe::CreationContext<'_>,
+    controller: Arc<Controller>,
+    rx: Receiver<AppEvent>,
+    toast_queue: ToastQueue,
+) -> NativeApp {
+    NativeApp::new(cc, controller, rx, toast_queue, false)
+}
+
+/// Production entry point: single instance, tray, startup sync/health/update,
+/// scheduler, visible (or start-hidden) main window.
+fn run_production() -> eframe::Result<()> {
     let _single_instance = match crate::platform_win::acquire_single_instance() {
         Some(guard) => guard,
         None => {
@@ -2548,7 +2669,7 @@ pub fn run() -> eframe::Result<()> {
             if let Ok(mut guard) = repaint_for_app.lock() {
                 *guard = Some(cc.egui_ctx.clone());
             }
-            let mut app = NativeApp::new(
+            let mut app = new_app(
                 cc,
                 controller,
                 rx,
@@ -2558,6 +2679,116 @@ pub fn run() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// `--test-mode` entry point (only compiled with the `test-control` feature).
+///
+/// Deliberately skips the single-instance lock, the tray, startup
+/// sync/health/update threads, the background scheduler, `--toast-demo`,
+/// `recover_profile` and `resolve_data_dir`. The data directory comes only
+/// from the validated test config; the window starts hidden and the loopback
+/// server is the only way to drive it.
+#[cfg(feature = "test-control")]
+fn run_test_mode(config: crate::test_control::TestConfig) -> eframe::Result<()> {
+    use crate::test_control::config::data_dir_for_launch;
+    use crate::test_control::server::{TestActions, TestServer};
+    use crate::test_control::TestLaunch;
+    use crate::ui::test_control::{TestBridge, TestCommand};
+
+    let launch = TestLaunch::Test(config);
+    let env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    let data_dir = data_dir_for_launch(&launch, std::path::Path::new(""), &env);
+    let (port, token) = match &launch {
+        TestLaunch::Test(cfg) => (cfg.port, cfg.token().to_string()),
+        TestLaunch::Production => unreachable!("constructed above"),
+    };
+    if std::fs::create_dir_all(&data_dir).is_err() {
+        eprintln!("smsbridge: bad_test_config");
+        std::process::exit(2);
+    }
+    let mut store = Store::new(&data_dir);
+    let _ = store.prune();
+    let lang = i18n::resolve_lang(
+        &store.setting_str("lang", "auto"),
+        &i18n::system_locale(),
+    );
+    i18n::set_lang(lang);
+
+    let (tx, rx) = std::sync::mpsc::channel::<AppEvent>();
+    let tx = Arc::new(std::sync::Mutex::new(tx));
+    let repaint_ctx: Arc<std::sync::Mutex<Option<egui::Context>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let repaint_for_sink = repaint_ctx.clone();
+    let sink: EventSink = Arc::new(move |event| {
+        if let Ok(sender) = tx.lock() {
+            let _ = sender.send(event);
+        }
+        if let Ok(guard) = repaint_for_sink.lock() {
+            if let Some(ctx) = guard.as_ref() {
+                ctx.request_repaint();
+            }
+        }
+    });
+
+    let toast_queue: ToastQueue = Arc::new(std::sync::Mutex::new(VecDeque::new()));
+    // NoPlatform: controller-initiated quit/scale/window calls never touch a
+    // real window or the clipboard/registry; shutdown closes the viewport from
+    // the app thread instead.
+    let platform: Arc<dyn Platform> = Arc::new(crate::platform::NoPlatform);
+    let controller = Arc::new(Controller::new(
+        data_dir.clone(),
+        store,
+        sink,
+        platform,
+    ));
+
+    let (cmd_tx, cmd_rx) = std::sync::mpsc::sync_channel::<TestCommand>(32);
+    let bridge: Arc<dyn TestActions> = Arc::new(TestBridge::new(cmd_tx, repaint_ctx.clone()));
+    let server = match TestServer::bind(
+        std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        bridge,
+        token,
+    ) {
+        Ok(server) => server,
+        Err(err) => {
+            eprintln!("smsbridge: {}", err.code);
+            std::process::exit(err.exit_code);
+        }
+    };
+
+    let main_viewport = egui::ViewportBuilder::default()
+        .with_title(WINDOW_TITLE)
+        .with_inner_size([INITIAL_WIDTH, INITIAL_HEIGHT])
+        .with_clamp_size_to_monitor_size(true)
+        .with_visible(false);
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
+        viewport: main_viewport,
+        system_font_fallback: true,
+        ..Default::default()
+    };
+    let repaint_for_app = repaint_ctx.clone();
+    let result = eframe::run_native(
+        WINDOW_TITLE,
+        options,
+        Box::new(move |cc| {
+            if let Ok(mut guard) = repaint_for_app.lock() {
+                *guard = Some(cc.egui_ctx.clone());
+            }
+            let app = NativeApp::new(
+                cc,
+                controller,
+                rx,
+                toast_queue.clone(),
+                true,
+                Some(cmd_rx),
+            );
+            Ok(Box::new(app))
+        }),
+    );
+    // Let the shutdown HTTP worker flush its 200 before the process exits.
+    server.shutdown();
+    result
 }
 
 #[cfg(test)]
