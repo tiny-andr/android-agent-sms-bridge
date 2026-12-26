@@ -3895,7 +3895,7 @@ checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
 
 [[package]]
 name = "windows-native"
-version = "2.2.5"
+version = "2.2.6"
 dependencies = [
  "aes-gcm",
  "base64",
