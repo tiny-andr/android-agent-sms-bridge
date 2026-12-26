@@ -11,6 +11,7 @@ pub mod dpapi;
 pub mod export;
 pub mod i18n;
 pub mod migrate;
+pub mod release_identity;
 pub mod shell_ops;
 pub mod smsbridge;
 pub mod store;

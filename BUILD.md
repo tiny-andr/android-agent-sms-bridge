@@ -179,26 +179,63 @@ The desktop app lives in `windows-native/` — a native egui/glow client (single
 no WebView2). It is the only Windows client in the workspace; the retired Tauri 2 and
 Electron clients remain in git history only.
 
-Requirements: Rust with the MSVC toolchain, plus NSIS (`makensis`). The build script
-also finds the NSIS bundled with the Tauri CLI under
-`%LOCALAPPDATA%\tauri\NSIS\makensis.exe`.
+Requirements: Rust with the MSVC toolchain, PowerShell 7 (`pwsh`), and **Inno Setup 6.x**
+(`ISCC.exe`; the `x64compatible` settings need a current 6.x release). The script also
+finds a per-user install under `%USERPROFILE%\InnoSetup6\` or
+`%LOCALAPPDATA%\Programs\Inno Setup 6\`. Use `-Iscc <path>` or `ISCC_EXE` to point at a
+different compiler. NSIS is no longer used for the Windows client.
 
 ```powershell
-.\build.ps1 -Windows     # cargo build --release + NSIS installer into dist\
-# or directly:
-.\windows-native\scripts\build-native.ps1
+.\build.ps1 -Windows     # cargo build --release --locked + Inno Setup installer into dist\
+# or directly (optional: -Iscc C:\path\ISCC.exe):
+pwsh -NoProfile -File .\windows-native\scripts\build-native.ps1
 ```
 
-The installer is written as `dist\Windows-SMSBridge-Client-Setup-<ver>.exe` (the
-release-asset name the updater looks for) with a matching `.sha256` file and a static
-update manifest `dist\latest.json` (pass `-Notes "..."` to fill the release notes shown
-in the app; pass `-AndroidApk <apk> -AndroidVersion <ver>` and
-`-AndroidClientApk <apk> -AndroidClientVersion <ver>` to also include the Android server
-and reader APK entries, otherwise those entries are omitted). It installs to
-`%LOCALAPPDATA%\Windows SMS Bridge\Windows SMS Bridge.exe`
-(same per-user location as earlier releases) and writes the same uninstall registry key
-and shortcuts. The installer stops a running `Windows SMS Bridge.exe` before replacing
-files, so installing over a tray-resident copy works without a reboot.
+The version comes only from `windows-native\Cargo.toml` and is passed to ISCC as
+`/DAppVersion=<ver>`. The release artifact identity is defined once in
+`windows-native\release-identity.json` (`product`, `platform`, `architecture`); the build
+script reads it for ISCC (`/DArtifactProduct`, `/DArtifactPlatform`,
+`/DArtifactArchitecture`) and for the manifest, while `build.rs` embeds the same fields
+for the Rust updater. Inno derives `OutputBaseFilename` as
+`<product>-v<version>-<platform>-<architecture>`. The installer is written as
+`dist\Windows-SMSBridge-Client-Setup-v<ver>-win-x64.exe` with a matching `.sha256` file
+and a static update manifest `dist\latest.json`; the build script prints the final path,
+exact size, SHA-256 and modification time. The filename `v` prefix belongs only to the
+artifact name; the manifest `version` and PE metadata stay plain numeric. Pass
+`-Notes "..."` to fill the release notes shown in the app; pass
+`-AndroidApk <apk> -AndroidVersion <ver>` and `-AndroidClientApk <apk>
+-AndroidClientVersion <ver>` to also include the Android server and reader APK entries,
+otherwise those entries are omitted. The product token keeps the original
+`Windows-SMSBridge-Client-Setup-` prefix so older installed NSIS updaters (which match
+that prefix and `.exe`) still recognise the new artifact; the new Rust updater accepts
+only the exact canonical filename derived from the shared identity and a numeric
+three-part version. Rebuilding removes only superseded outputs of the same version (the
+retired NSIS name and the earlier non-canonical `...-<ver>-win-x64.exe`); historical
+releases of other versions stay untouched in `dist\`.
+
+The installer source is `windows-native\installer\SmsBridge.iss` (per-user, no UAC).
+Fresh installs default to `%LOCALAPPDATA%\Programs\Windows SMS Bridge\`. An existing
+pre-Inno NSIS install is detected by its old uninstall entry and upgraded in place in its
+existing folder; its old uninstall registration, `uninstall.exe` and (if the folder was
+changed) old files are removed so only the Inno Apps & Features entry remains. User data
+is never in `{app}` and is preserved. The wizard is available in English, Simplified
+Chinese and Japanese; desktop shortcut is offered checked by default and "start with
+Windows" is opt-in. The autostart task writes only
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Windows SMS Bridge` with the app's
+`--autostart` marker.
+
+Install/upgrade never force-kills. When the app is running, Setup asks it to leave via the
+private `WindowsSmsBridge.InstallerAnchor` window (also present while hidden in the tray)
+and waits for the process to exit, aborting before changing files on timeout. In-app
+updates launch the verified installer with `/SILENT /NORESTART /WAITPID=<own pid>
+/RELAUNCH=1`; after the installer really starts, the app flushes and exits normally. An
+old NSIS build does not know the private message, so it must be exited normally before a
+manual upgrade. Its updater starts the next release with the legacy NSIS flag `/S`; the
+Inno script recognises that alone as a compatibility alias and relaunches itself once as
+`/SILENT /NORESTART` (dropping `/S`), so the old updater's hand-off stays silent. The new
+app never passes `/S`. Uninstall, after confirmation, terminates processes whose image is
+under the install folder and waits for them before Inno deletes the program files; user data
+and autostart registration belong to the current user and the latter is cleaned up.
 
 Data lives in `%APPDATA%\Windows SMS Bridge\` (`config.json` + `messages.json`) —
 the same files the Electron build used, so upgrading keeps every pairing and
@@ -216,7 +253,7 @@ tagged `vX.Y.Z` and carry all four artifacts, each picked by filename:
 |---|---|
 | `SMSBridge-Server-Android-X.Y.Z.apk` | phone app that serves the API |
 | `SMSBridge-Client-Android-X.Y.Z.apk` | second phone that reads from it |
-| `Windows-SMSBridge-Client-Setup-X.Y.Z.exe` | Windows desktop client |
+| `Windows-SMSBridge-Client-Setup-vX.Y.Z-win-x64.exe` | Windows desktop client |
 | `latest.json` | static update manifest for the Windows client and both Android apps (generated by `build.ps1` / `build-native.ps1`) |
 
 The Windows client and both Android apps check for updates on every launch by reading the

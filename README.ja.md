@@ -20,7 +20,7 @@ SMS データベースはリクエスト時または新着 SMS の到着時に�
 |---|---|
 | `SMSBridge-Server-Android-x.y.z.apk` | SMS API を提供するサーバー側アプリ |
 | `SMSBridge-Client-Android-x.y.z.apk` | 2 台目のスマホ用の閲覧アプリ |
-| `Windows-SMSBridge-Client-Setup-x.y.z.exe` | Windows クライアント |
+| `Windows-SMSBridge-Client-Setup-vx.y.z-win-x64.exe` | Windows クライアント |
 
 サーバー側アプリ、閲覧用アプリ、Windows クライアントはすべてこのリポジトリのリリースから自動更新します
 （同じ署名なら上書き更新でき、データは残ります）。

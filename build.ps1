@@ -8,13 +8,16 @@
 # Artifacts:
 #   dist\SMSBridge-Server-Android-<version>.apk  phone app that serves the API
 #   dist\SMSBridge-Client-Android-<version>.apk  phone app that reads from it
-#   dist\Windows-SMSBridge-Client-Setup-<version>.exe   desktop client
+#   dist\Windows-SMSBridge-Client-Setup-v<version>-win-x64.exe  desktop client (Inno Setup)
+#   (artifact identity/product token, platform and architecture come from
+#    windows-native\release-identity.json; version from windows-native\Cargo.toml)
 
 param(
     [switch]$Android,
     [switch]$Windows,
     [switch]$Reader,
-    [string]$Notes = ''
+    [string]$Notes = '',
+    [string]$Iscc = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -64,7 +67,7 @@ if ($Android) {
 
 if ($Windows) {
     Write-Host '== Windows =='
-    & (Join-Path $root 'windows-native\scripts\build-native.ps1') -DistDir $dist -Notes $Notes -AndroidApk $androidApk -AndroidVersion $androidVersion -AndroidClientApk $androidClientApk -AndroidClientVersion $androidClientVersion
+    & (Join-Path $root 'windows-native\scripts\build-native.ps1') -DistDir $dist -Notes $Notes -AndroidApk $androidApk -AndroidVersion $androidVersion -AndroidClientApk $androidClientApk -AndroidClientVersion $androidClientVersion -Iscc $Iscc
     if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
 }
 

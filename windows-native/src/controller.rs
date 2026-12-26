@@ -60,6 +60,11 @@ pub struct AppState {
     pub sync: Mutex<SyncState>,
     pub update: Mutex<UpdateState>,
     pub update_asset: Mutex<Option<UpdateAsset>>,
+    /// Held while the updater is streaming bytes to `<name>.part`. quit()
+    /// sets `quitting` first, then waits here, so an in-flight download sees
+    /// the cancellation between chunks and removes its partial file before the
+    /// process closes. Self-upgrade releases this guard before calling quit().
+    update_io: Mutex<()>,
     /// One in-flight sync per phone, de-duplicated like the JS `inflight` map.
     inflight: Mutex<HashMap<String, Arc<Mutex<Option<Result<SyncOutcome, String>>>>>>,
     pub export_seq: AtomicUsize,
@@ -78,6 +83,7 @@ impl AppState {
             sync: Mutex::new(SyncState::default()),
             update: Mutex::new(UpdateState::default()),
             update_asset: Mutex::new(None),
+            update_io: Mutex::new(()),
             inflight: Mutex::new(HashMap::new()),
             export_seq: AtomicUsize::new(0),
             offline_demo: false,
@@ -310,10 +316,35 @@ impl Controller {
         }
     }
 
+    pub fn is_quitting(&self) -> bool {
+        self.state.quitting.load(Ordering::SeqCst)
+    }
+
+    /// The single normal-exit path. Used by the tray/UI, the installer's
+    /// private exit message and a successful self-upgrade handoff. Marking
+    /// `quitting` first makes new work refuse; taking the store lock waits for
+    /// any in-flight store write (sync/import/export) to finish; flush_db then
+    /// persists the cache before the shell closes the viewport.
     pub fn quit(&self) {
         self.state.quitting.store(true, Ordering::SeqCst);
-        self.state.store.lock().unwrap().flush_db();
+        self.bump_scheduler();
+        // Wait for a streaming download to observe `quitting`, delete its
+        // `.part` bytes and release this guard. Never held across the spawn of
+        // the installer, so the self-upgrade path cannot deadlock here.
+        let _update_io = self.state.update_io.lock().unwrap();
+        {
+            let store = self.state.store.lock().unwrap();
+            store.flush_db();
+        }
         self.platform.quit_application();
+    }
+
+    fn rejecting_work(&self) -> Result<(), String> {
+        if self.is_quitting() {
+            Err(t("应用正在退出，已停止接受新任务", &[]))
+        } else {
+            Ok(())
+        }
     }
 
     pub fn show_window(&self) {
@@ -343,7 +374,7 @@ impl Controller {
     // ---------------------------------------------------------- health probe
 
     pub fn refresh_health(&self, phone_id: &str) -> Option<Value> {
-        if self.state.offline_demo {
+        if self.state.offline_demo || self.is_quitting() {
             return None;
         }
         let state = &self.state;
@@ -403,6 +434,7 @@ impl Controller {
         if self.state.offline_demo {
             return Err("演示模式：仅展示本地示例数据，不连接手机".to_string());
         }
+        self.rejecting_work()?;
         let state = &self.state;
         let reused = {
             let mut inflight = state.inflight.lock().unwrap();
@@ -469,6 +501,9 @@ impl Controller {
     ) -> Result<Option<SyncOutcome>, BridgeError> {
         if self.state.offline_demo {
             return Err(BridgeError::new("演示模式：仅展示本地示例数据，不连接手机".to_string()));
+        }
+        if let Err(reason) = self.rejecting_work() {
+            return Err(BridgeError::new(reason));
         }
         let exists = self
             .state
@@ -561,6 +596,7 @@ impl Controller {
         if self.state.offline_demo {
             return Err("演示模式：仅展示本地示例数据，不连接手机".to_string());
         }
+        self.rejecting_work()?;
         let state = &self.state;
         {
             let sync = state.sync.lock().unwrap();
@@ -586,6 +622,12 @@ impl Controller {
 
         let mut results: Vec<(String, SyncOutcome)> = Vec::new();
         for phone in &phones {
+            // An installer exit request cancels the remainder of the batch.
+            // The phone already in flight holds the store lock, so quit()
+            // waits for its write to finish before flushing and closing.
+            if self.is_quitting() {
+                break;
+            }
             let id = phone
                 .get("id")
                 .and_then(|v| v.as_str())
@@ -762,25 +804,28 @@ impl Controller {
     }
 
     pub fn set_autostart_from_tray(&self, enabled: bool) {
-        let _ = self.apply_autostart(enabled);
+        if let Err(err) = self.apply_autostart(enabled) {
+            eprintln!("[autostart] {err}");
+            return;
+        }
         let settings = self.state.store.lock().unwrap().settings();
         self.emit_event("settings:update", json!(settings));
         self.platform.refresh_tray();
     }
 
     pub fn apply_autostart(&self, enabled: bool) -> Result<Map<String, Value>, String> {
+        // Write the real per-user registration first. If HKCU cannot be
+        // updated, leave the cached setting untouched so the UI never claims
+        // an autostart state that Windows does not have.
+        if !self.state.offline_demo {
+            crate::core::autostart::apply(enabled)?;
+        }
         let settings = {
             let mut store = self.state.store.lock().unwrap();
             let mut patch = Map::new();
             patch.insert("autoStart".into(), json!(enabled));
             store.update_settings(&patch)
         };
-        if self.state.offline_demo {
-            // Demo toggles only the temporary config so the showcase can
-            // exercise the real switch without writing HKCU\...\Run.
-        } else if let Err(err) = crate::core::autostart::apply(enabled) {
-            eprintln!("[autostart] {err}");
-        }
         self.platform.refresh_tray();
         Ok(settings)
     }
@@ -791,6 +836,7 @@ impl Controller {
         &self,
         patch: &Map<String, Value>,
     ) -> Result<Map<String, Value>, String> {
+        self.rejecting_work()?;
         if let Some(auto_start) = patch.get("autoStart") {
             let enabled = match auto_start {
                 Value::Bool(b) => *b,
@@ -798,7 +844,8 @@ impl Controller {
                 Value::String(s) => s == "true" || s == "1",
                 _ => false,
             };
-            let _ = self.apply_autostart(enabled);
+            // Propagate a registry failure: do not persist a false "enabled".
+            self.apply_autostart(enabled)?;
         }
 
         let next = self.state.store.lock().unwrap().update_settings(patch);
@@ -838,7 +885,13 @@ impl Controller {
             let mut generation = controller.scheduler_gen.load(Ordering::SeqCst);
             let mut last_fire = std::time::Instant::now();
             loop {
+                if controller.is_quitting() {
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(250));
+                if controller.is_quitting() {
+                    break;
+                }
                 let current = controller.scheduler_gen.load(Ordering::SeqCst);
                 if current != generation {
                     generation = current;
@@ -873,6 +926,9 @@ impl Controller {
 
     fn begin_update_check(&self) -> bool {
         let state = &self.state;
+        if self.is_quitting() {
+            return false;
+        }
         {
             let mut update = state.update.lock().unwrap();
             if update.checking || update.applying || update.installing {
@@ -938,7 +994,7 @@ impl Controller {
     }
 
     pub fn run_update_check(&self) -> Value {
-        if self.state.offline_demo {
+        if self.state.offline_demo || self.is_quitting() {
             return self.update_snapshot();
         }
         if !self.begin_update_check() {
@@ -988,6 +1044,7 @@ impl Controller {
         if self.state.offline_demo {
             return Err("演示模式：不下载或安装更新".to_string());
         }
+        self.rejecting_work()?;
         let asset = self.state.update_asset.lock().unwrap().clone();
         let state = &self.state;
         let mut update = state.update.lock().unwrap();
@@ -1012,13 +1069,24 @@ impl Controller {
     fn run_apply_update(&self, asset: UpdateAsset) -> Result<Value, String> {
         let state = &self.state;
         let dir = state.data_dir.join("updates");
-        let downloaded = updater::download(&asset, &dir, |done, total| {
-            {
-                let mut update = state.update.lock().unwrap();
-                update.progress = Some((done, total));
-            }
-            self.emit_event("update:progress", json!({ "done": done, "total": total }));
-        });
+        // Chunked, cancellable download: a graceful-exit request (installer
+        // message, tray quit or a newer update handoff) stops between chunks
+        // and the updater removes the `.part` file instead of publishing it.
+        let downloaded = {
+            let _io_guard = state.update_io.lock().unwrap();
+            updater::download_with_cancel(
+                &asset,
+                &dir,
+                |done, total| {
+                    {
+                        let mut update = state.update.lock().unwrap();
+                        update.progress = Some((done, total));
+                    }
+                    self.emit_event("update:progress", json!({ "done": done, "total": total }));
+                },
+                || self.is_quitting(),
+            )
+        };
 
         let file = match downloaded {
             Ok(file) => file,
@@ -1034,17 +1102,30 @@ impl Controller {
             }
         };
 
-        {
-            let mut update = state.update.lock().unwrap();
-            update.applying = false;
-            update.installing = true;
-            update.progress = None;
-            update.error.clear();
-        }
-        self.emit_state_changed("update");
-
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(crate::core::APP_NAME));
-        if let Err(err) = updater::install_and_restart(&file, &exe) {
+        // Keep the update I/O gate held across the quit check and process
+        // creation. quit() sets `quitting` first and then takes this same gate,
+        // so either we observe it here and spawn nothing, or the installer is
+        // already running before quit() is allowed to flush and close. A
+        // spawn attempt re-reads and re-hashes the staged installer.
+        let launch_result = {
+            let _io_guard = state.update_io.lock().unwrap();
+            if self.is_quitting() {
+                Err(t("更新已取消", &[]))
+            } else {
+                {
+                    let mut update = state.update.lock().unwrap();
+                    update.applying = false;
+                    update.installing = true;
+                    update.progress = None;
+                    update.error.clear();
+                }
+                self.emit_state_changed("update");
+                // Only a successful process creation allows us to leave; a
+                // failed spawn keeps the app running and surfaces the error.
+                updater::install_and_restart(&file, &asset)
+            }
+        };
+        if let Err(err) = launch_result {
             let mut update = state.update.lock().unwrap();
             update.applying = false;
             update.installing = false;
@@ -1055,13 +1136,12 @@ impl Controller {
             return Err(err);
         }
 
-        state.quitting.store(true, Ordering::SeqCst);
-        let platform = self.platform.clone();
-        std::thread::spawn(move || {
-            // Leave enough time for the final "installing" state to paint.
-            std::thread::sleep(Duration::from_millis(1500));
-            platform.quit_application();
-        });
+        // The installer is running with /WAITPID=<our pid> and will replace
+        // files only after this process object is signaled. Leave through the
+        // same normal exit as the tray Quit or installer exit message: mark
+        // quitting, wait for in-flight store work, flush, remove the tray and
+        // close the viewport. No timer, no forced exit, no skipped flush.
+        self.quit();
         Ok(json!({ "ok": true }))
     }
 
@@ -1112,6 +1192,7 @@ impl Controller {
         if self.state.offline_demo {
             return Err("演示模式：不连接手机".to_string());
         }
+        self.rejecting_work()?;
         probe(url)
     }
 
@@ -1125,6 +1206,7 @@ impl Controller {
         if self.state.offline_demo {
             return Err("演示模式：不配对手机".to_string());
         }
+        self.rejecting_work()?;
         let pin = smsbridge::pin_certificate(&url, 10000).map_err(|e| e.message)?;
         let info = smsbridge::health(&pin.base, Some(&pin.pem), false, 6000)
             .map_err(|e| e.message)?;
@@ -1240,6 +1322,7 @@ impl Controller {
         if self.state.offline_demo {
             return Err("演示模式：不导入手机凭据".to_string());
         }
+        self.rejecting_work()?;
         let pin = smsbridge::pin_certificate(&url, 10000).map_err(|e| e.message)?;
         let who = smsbridge::BridgeClient::new(&pin.base, &client_id, &token, Some(&pin.pem))
             .map_err(|e| e.message)?
@@ -1293,6 +1376,7 @@ impl Controller {
     // --------------------------------------------------------------- phones
 
     pub fn phone_remove(&self, id: &str) -> Result<Value, String> {
+        self.rejecting_work()?;
         let phones = {
             let mut store = self.state.store.lock().unwrap();
             store.remove_phone(id);
@@ -1303,6 +1387,7 @@ impl Controller {
     }
 
     pub fn phone_rename(&self, id: &str, name: &str) -> Result<Value, String> {
+        self.rejecting_work()?;
         let mut patch = Map::new();
         patch.insert("name".into(), Value::String(name.to_string()));
         let updated = self.state.store.lock().unwrap().update_phone(id, &patch);
@@ -1310,6 +1395,7 @@ impl Controller {
     }
 
     pub fn phone_health(&self, id: &str) -> Result<Value, String> {
+        self.rejecting_work()?;
         let health = self.refresh_health(id);
         self.emit_state_changed("health");
         Ok(health.unwrap_or(Value::Null))
@@ -1322,6 +1408,7 @@ impl Controller {
     }
 
     pub fn messages_clear(&self, phone_id: Option<String>) -> Result<Value, String> {
+        self.rejecting_work()?;
         {
             let mut store = self.state.store.lock().unwrap();
             store.clear_messages(phone_id.as_deref());
@@ -1330,6 +1417,7 @@ impl Controller {
     }
 
     pub fn messages_export(&self, phone_id: Option<String>) -> Result<Value, String> {
+        self.rejecting_work()?;
         let (rows, lang) = {
             let store = self.state.store.lock().unwrap();
             export::collect_export(&store, phone_id.as_deref())
@@ -1492,7 +1580,7 @@ mod tests {
             version: "2.2.5".to_string(),
             notes: "fixes".to_string(),
             asset: UpdateAsset {
-                name: "Windows-SMSBridge-Client-Setup-2.2.5.exe".to_string(),
+                name: "Windows-SMSBridge-Client-Setup-v2.2.5-win-x64.exe".to_string(),
                 size: 1_000_000,
                 sha256: "a".repeat(64),
                 url: "https://example.invalid/setup.exe".to_string(),

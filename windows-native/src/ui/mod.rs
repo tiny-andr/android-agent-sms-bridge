@@ -1306,9 +1306,22 @@ impl NativeApp {
         format!("{phones}|{autostart}|{running}|{synced}")
     }
 
+    /// Drop the tray icon immediately. Uses `TrayIcon`'s Drop implementation
+    /// so the notification-area icon is gone before the process closes.
+    fn remove_tray(&mut self) {
+        if self.tray.take().is_some() {
+            self.tray_signature.clear();
+        }
+    }
+
     fn sync_tray(&mut self) {
         if self.test_mode || self.demo_mode {
             // Test/demo modes never install a tray icon.
+            return;
+        }
+        if self.controller.is_quitting() {
+            // Do not resurrect the icon after the graceful-exit path removed it.
+            self.remove_tray();
             return;
         }
         let signature = self.tray_signature_value();
@@ -1371,6 +1384,7 @@ impl NativeApp {
                     changed = true;
                 }
                 TrayMenuEvent::Quit => {
+                    self.remove_tray();
                     self.controller.quit();
                     quit = true;
                     break;
@@ -2180,6 +2194,12 @@ impl eframe::App for NativeApp {
             ctx.request_repaint_after(Duration::from_millis(50));
             return;
         }
+        // Any graceful exit (tray Quit, installer exit message, or a successful
+        // self-upgrade handoff) removes the notification-area icon before the
+        // viewport closes, even while the main window is hidden.
+        if self.controller.is_quitting() {
+            self.remove_tray();
+        }
         // A hidden eframe app skips App::ui(). Tray Quit still must be consumed.
         let mut dirty = self.drain_tray_events();
         let now = chrono::Local::now();
@@ -2594,8 +2614,17 @@ fn run_production() -> eframe::Result<()> {
     let _ = crate::core::migrate::recover_profile(&app_data, crate::APP_NAME);
     let data_dir = crate::controller::resolve_data_dir(&app_data);
     let _ = std::fs::create_dir_all(&data_dir);
+    // Old verified installers and crash-left `.part` files in our own staging
+    // folder are disposable; a just-finished setup may still map its file, so
+    // cleanup is best effort and retries on the next normal launch.
+    crate::core::updater::cleanup_stale_updates(&data_dir.join("updates"));
     let mut store = Store::new(&data_dir);
     let _ = store.prune();
+    // The installer's optional autostart task writes the real HKCU Run value.
+    // Reconcile the cached preference with that registry truth once on normal
+    // startup: installer opt-in becomes visible, and kept config.json saying
+    // autoStart=true after a reinstall without the Run value shows as off.
+    crate::core::autostart::reconcile_store(&mut store);
     let lang = i18n::resolve_lang(
         &store.setting_str("lang", "auto"),
         &i18n::system_locale(),
@@ -2664,6 +2693,19 @@ fn run_production() -> eframe::Result<()> {
     let platform = Arc::new(DesktopPlatform::new(repaint_ctx.clone(), toast_queue.clone()));
     let controller = Arc::new(Controller::new(data_dir, store, sink, platform));
     controller.start_scheduler();
+    // Stable hidden top-level anchor for the installer's graceful-exit
+    // handshake. It lives on its own message-pump thread for the whole
+    // production process lifetime; the private exit message enters the same
+    // normal quit path as the tray Quit action (flush before closing).
+    #[cfg(windows)]
+    let installer_anchor = {
+        let exit_controller = controller.clone();
+        crate::platform_win::InstallerAnchor::start(move || exit_controller.quit())
+    };
+    #[cfg(windows)]
+    if installer_anchor.is_none() {
+        eprintln!("[anchor] installer exit handshake unavailable; installations will ask the user to exit first");
+    }
     {
         let startup = controller.clone();
         let _ = std::thread::Builder::new()
@@ -2671,6 +2713,9 @@ fn run_production() -> eframe::Result<()> {
             .stack_size(256 * 1024)
             .spawn(move || {
                 std::thread::sleep(Duration::from_millis(4000));
+                if startup.is_quitting() {
+                    return;
+                }
                 let sync_on_start = startup
                     .ui_snapshot()
                     .pointer("/settings/syncOnStart")
@@ -2688,6 +2733,9 @@ fn run_production() -> eframe::Result<()> {
             .stack_size(256 * 1024)
             .spawn(move || {
                 std::thread::sleep(Duration::from_millis(2500));
+                if startup.is_quitting() {
+                    return;
+                }
                 let snapshot = startup.ui_snapshot();
                 if let Some(id) = snapshot["phones"]
                     .as_array()
@@ -2706,6 +2754,9 @@ fn run_production() -> eframe::Result<()> {
             .stack_size(256 * 1024)
             .spawn(move || {
                 std::thread::sleep(Duration::from_millis(8000));
+                if startup.is_quitting() {
+                    return;
+                }
                 let _ = startup.run_update_check();
                 crate::controller::trim_working_set();
             });
@@ -2725,7 +2776,7 @@ fn run_production() -> eframe::Result<()> {
         ..Default::default()
     };
     let repaint_for_app = repaint_ctx.clone();
-    eframe::run_native(
+    let run_result = eframe::run_native(
         WINDOW_TITLE,
         options,
         Box::new(move |cc| {
@@ -2741,7 +2792,11 @@ fn run_production() -> eframe::Result<()> {
             app.start_hidden_pending = start_hidden;
             Ok(Box::new(app))
         }),
-    )
+    );
+    // Close and join the anchor's message-pump thread on normal exit.
+    #[cfg(windows)]
+    drop(installer_anchor);
+    run_result
 }
 
 struct DemoDirGuard(std::path::PathBuf);

@@ -16,13 +16,25 @@ mod imp {
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetClientRect, GetWindowRect, SetForegroundWindow, ShowWindow,
-        SystemParametersInfoW, SPI_GETWORKAREA, SW_RESTORE, SW_SHOW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
+        GetClientRect, GetMessageW, GetWindowRect, PostMessageW, PostQuitMessage,
+        RegisterClassExW, SetForegroundWindow, ShowWindow, SystemParametersInfoW,
+        TranslateMessage, UnregisterClassW, WM_APP, WM_CLOSE, WM_DESTROY, WNDCLASSEXW,
+        WS_OVERLAPPED, SPI_GETWORKAREA, SW_RESTORE, SW_SHOW,
         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     };
+    use windows::Win32::Foundation::{
+        ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+    };
+    use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
     pub const SINGLE_INSTANCE_NAME: &str = "Local\\WindowsSmsBridge.Native.SingleInstance";
+    /// Hidden top-level window kept for the whole production process lifetime.
+    /// The installer's `AppWindowClass` / `AppExitMessage` must match these.
+    pub const APP_WINDOW_CLASS: &str = "WindowsSmsBridge.InstallerAnchor";
+    pub const APP_EXIT_MESSAGE: u32 = WM_APP + 64; // 0x8040, private WM_APP range
     const MAIN_WINDOW_TITLE: &str = "Windows SMS Bridge";
 
     fn wide(text: &str) -> Vec<u16> {
@@ -66,6 +78,210 @@ mod imp {
                 // If the mutex cannot be created for an unrelated reason, do
                 // not block normal startup.
                 Some(SingleInstanceGuard { handle: None })
+            }
+        }
+    }
+
+    type InstallerExitHandler = Arc<dyn Fn() + Send + Sync>;
+
+    fn exit_handler_cell() -> &'static Mutex<Option<InstallerExitHandler>> {
+        static HANDLER: OnceLock<Mutex<Option<InstallerExitHandler>>> = OnceLock::new();
+        HANDLER.get_or_init(|| Mutex::new(None))
+    }
+
+    unsafe extern "system" fn anchor_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            APP_EXIT_MESSAGE => {
+                // The installer asks us to leave gracefully. Run the app's
+                // normal quit path (mark quitting, flush the store, close the
+                // eframe viewport) on this dedicated thread so the anchor's
+                // message pump never blocks the UI thread.
+                let handler = exit_handler_cell()
+                    .lock()
+                    .ok()
+                    .and_then(|slot| slot.clone());
+                if let Some(handler) = handler {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler()));
+                }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    /// Keeps a hidden, top-level anchor window alive on a dedicated message
+    /// pump thread. `FindWindowByClassName` finds it even while the eframe
+    /// window is hidden in the tray; posting [`APP_EXIT_MESSAGE`] runs
+    /// `handler` and lets the application exit through its normal cleanup.
+    /// The received message is never treated as "hide to tray".
+    pub struct InstallerAnchor {
+        hwnd: isize,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for InstallerAnchor {
+        fn drop(&mut self) {
+            if self.hwnd != 0 {
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(self.hwnd as *mut c_void),
+                        WM_CLOSE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    impl InstallerAnchor {
+        pub fn start<F>(handler: F) -> Option<Self>
+        where
+            F: Fn() + Send + Sync + 'static,
+        {
+            if let Ok(mut slot) = exit_handler_cell().lock() {
+                *slot = Some(Arc::new(handler));
+            } else {
+                return None;
+            }
+            let (tx, rx) = mpsc::sync_channel::<Result<isize, String>>(1);
+            let spawned = std::thread::Builder::new()
+                .name("installer-anchor".into())
+                .stack_size(128 * 1024)
+                .spawn(move || {
+                    let wide_class = wide(APP_WINDOW_CLASS);
+                    let wide_title = wide("Windows SMS Bridge Installer Anchor");
+                    let module = match unsafe { GetModuleHandleW(None) } {
+                        Ok(module) => module,
+                        Err(err) => {
+                            let _ = tx.send(Err(format!("GetModuleHandleW: {err}")));
+                            return;
+                        }
+                    };
+                    let instance = HINSTANCE(module.0);
+                    let class_name = PCWSTR(wide_class.as_ptr());
+                    let class = WNDCLASSEXW {
+                        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                        lpfnWndProc: Some(anchor_wnd_proc),
+                        hInstance: instance,
+                        lpszClassName: class_name,
+                        ..Default::default()
+                    };
+                    let atom = unsafe { RegisterClassExW(&class) };
+                    let registered_here = atom != 0;
+                    if atom == 0 {
+                        let err = unsafe { GetLastError() };
+                        if err != ERROR_CLASS_ALREADY_EXISTS {
+                            let _ = tx.send(Err(format!("RegisterClassExW: {}", err.0)));
+                            return;
+                        }
+                    }
+                    // WS_OVERLAPPED without WS_VISIBLE: a real hidden top-level
+                    // window (not a message-only or child window), so
+                    // FindWindow can reach it during the entire process lifetime.
+                    let hwnd = match unsafe {
+                        CreateWindowExW(
+                            windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0),
+                            class_name,
+                            PCWSTR(wide_title.as_ptr()),
+                            WS_OVERLAPPED,
+                            0,
+                            0,
+                            0,
+                            0,
+                            HWND::default(),
+                            None,
+                            instance,
+                            None,
+                        )
+                    } {
+                        Ok(hwnd) => hwnd,
+                        Err(err) => {
+                            if registered_here {
+                                unsafe {
+                                    let _ = UnregisterClassW(class_name, instance);
+                                }
+                            }
+                            let _ = tx.send(Err(format!("CreateWindowExW: {err}")));
+                            return;
+                        }
+                    };
+                    if tx.send(Ok(hwnd.0 as isize)).is_err() {
+                        // The starter disappeared; undo the window registration.
+                        unsafe {
+                            let _ = DestroyWindow(hwnd);
+                        }
+                        if registered_here {
+                            unsafe {
+                                let _ = UnregisterClassW(class_name, instance);
+                            }
+                        }
+                        return;
+                    }
+                    let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
+                    loop {
+                        let got = unsafe {
+                            GetMessageW(
+                                &mut msg,
+                                HWND::default(),
+                                0,
+                                0,
+                            )
+                        };
+                        if !got.as_bool() {
+                            break;
+                        }
+                        unsafe {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                    if registered_here {
+                        unsafe {
+                            let _ = UnregisterClassW(class_name, instance);
+                        }
+                    }
+                    if let Ok(mut slot) = exit_handler_cell().lock() {
+                        *slot = None;
+                    }
+                });
+            let thread = match spawned {
+                Ok(thread) => thread,
+                Err(err) => {
+                    eprintln!("[anchor] failed to spawn installer anchor thread: {err}");
+                    return None;
+                }
+            };
+            match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                Ok(Ok(hwnd)) => Some(Self {
+                    hwnd,
+                    thread: Some(thread),
+                }),
+                Ok(Err(err)) => {
+                    eprintln!("[anchor] {err}");
+                    let _ = thread.join();
+                    None
+                }
+                Err(err) => {
+                    eprintln!("[anchor] installer anchor did not start: {err}");
+                    None
+                }
             }
         }
     }
@@ -252,6 +468,49 @@ mod imp {
         #[test]
         fn single_instance_name_is_stable() {
             assert_eq!(SINGLE_INSTANCE_NAME, "Local\\WindowsSmsBridge.Native.SingleInstance");
+        }
+
+        #[test]
+        fn installer_contract_matches_the_inno_script() {
+            let iss = include_str!("../installer/SmsBridge.iss");
+            assert!(iss.contains(&format!("#define AppWindowClass \"{APP_WINDOW_CLASS}\"")));
+            assert!(iss.contains(&format!("#define AppLivenessMutex \"{SINGLE_INSTANCE_NAME}\"")));
+            assert!(iss.contains(&format!(
+                "#define AppExitMessage \"${:04X}\"",
+                APP_EXIT_MESSAGE
+            )));
+            assert!(iss.contains("Local\\WindowsSmsBridge.Native.SingleInstance"));
+            // Legacy NSIS updaters invoke the new artifact with `/S`; the
+            // shim must translate it to Inno's own silent flags and never
+            // add `/S` to the flags the new app passes directly.
+            assert!(iss.contains("if not HasCommandLineParam('/S') then"));
+            assert!(iss.contains("ChildArgs := Trim(ChildArgs) + ' /SILENT /NORESTART';"));
+            let args = crate::core::updater::installer_args(4242);
+            assert_eq!(args[0], "/SILENT");
+            assert!(!args.iter().any(|arg| arg.eq_ignore_ascii_case("/S")));
+        }
+
+        #[test]
+        fn hidden_top_level_anchor_delivers_repeated_exit_requests() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let anchor = InstallerAnchor::start(move || {
+                let _ = tx.send(());
+            })
+            .expect("installer anchor should start");
+            let class = wide(APP_WINDOW_CLASS);
+            let found = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) }
+                .expect("anchor must be discoverable by class name while hidden");
+            assert!(!unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(found).as_bool() });
+            for _ in 0..2 {
+                unsafe {
+                    PostMessageW(found, APP_EXIT_MESSAGE, WPARAM(0), LPARAM(0)).unwrap();
+                }
+                rx.recv_timeout(std::time::Duration::from_secs(2))
+                    .expect("private exit message must invoke the handler; anchor stays alive until exit");
+            }
+            drop(anchor);
+            assert!(unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) }.is_err(),
+                "dropping the anchor must unregister its window");
         }
 
         #[test]
