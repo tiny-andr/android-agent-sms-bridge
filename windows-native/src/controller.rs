@@ -63,6 +63,8 @@ pub struct AppState {
     /// One in-flight sync per phone, de-duplicated like the JS `inflight` map.
     inflight: Mutex<HashMap<String, Arc<Mutex<Option<Result<SyncOutcome, String>>>>>>,
     pub export_seq: AtomicUsize,
+    /// `--demo` only: every phone/update network path refuses before any I/O.
+    pub offline_demo: bool,
 }
 
 impl AppState {
@@ -78,6 +80,7 @@ impl AppState {
             update_asset: Mutex::new(None),
             inflight: Mutex::new(HashMap::new()),
             export_seq: AtomicUsize::new(0),
+            offline_demo: false,
         }
     }
 
@@ -108,6 +111,23 @@ impl Controller {
             platform,
             scheduler_gen: Arc::new(AtomicU64::new(1)),
         }
+    }
+
+    /// Isolated offline controller for `--demo`: the store/UI are real, but
+    /// phone sync, pairing probes and updater I/O are refused before any
+    /// network or installer work starts. The platform is the caller's no-op
+    /// shell, so tray/registry/file-dialog side effects are impossible too.
+    pub fn offline_demo(
+        data_dir: PathBuf,
+        store: Store,
+        sink: EventSink,
+        platform: Arc<dyn Platform>,
+    ) -> Self {
+        let mut controller = Self::new(data_dir, store, sink, platform);
+        Arc::get_mut(&mut controller.state)
+            .expect("freshly created controller is uniquely owned")
+            .offline_demo = true;
+        controller
     }
 
     /// Controller with a recording-free sink and a no-op shell, for tests.
@@ -323,6 +343,9 @@ impl Controller {
     // ---------------------------------------------------------- health probe
 
     pub fn refresh_health(&self, phone_id: &str) -> Option<Value> {
+        if self.state.offline_demo {
+            return None;
+        }
         let state = &self.state;
         let (url, cert_pem) = {
             let store = state.store.lock().unwrap();
@@ -377,6 +400,9 @@ impl Controller {
         phone_id: &str,
         opts: SyncOptions,
     ) -> Result<SyncOutcome, String> {
+        if self.state.offline_demo {
+            return Err("演示模式：仅展示本地示例数据，不连接手机".to_string());
+        }
         let state = &self.state;
         let reused = {
             let mut inflight = state.inflight.lock().unwrap();
@@ -441,6 +467,9 @@ impl Controller {
         full: bool,
         throw_on_error: bool,
     ) -> Result<Option<SyncOutcome>, BridgeError> {
+        if self.state.offline_demo {
+            return Err(BridgeError::new("演示模式：仅展示本地示例数据，不连接手机".to_string()));
+        }
         let exists = self
             .state
             .store
@@ -529,6 +558,9 @@ impl Controller {
     }
 
     pub fn sync_all_phones(&self, manual: bool, full: bool) -> Result<Option<Value>, String> {
+        if self.state.offline_demo {
+            return Err("演示模式：仅展示本地示例数据，不连接手机".to_string());
+        }
         let state = &self.state;
         {
             let sync = state.sync.lock().unwrap();
@@ -743,7 +775,10 @@ impl Controller {
             patch.insert("autoStart".into(), json!(enabled));
             store.update_settings(&patch)
         };
-        if let Err(err) = crate::core::autostart::apply(enabled) {
+        if self.state.offline_demo {
+            // Demo toggles only the temporary config so the showcase can
+            // exercise the real switch without writing HKCU\...\Run.
+        } else if let Err(err) = crate::core::autostart::apply(enabled) {
             eprintln!("[autostart] {err}");
         }
         self.platform.refresh_tray();
@@ -903,6 +938,9 @@ impl Controller {
     }
 
     pub fn run_update_check(&self) -> Value {
+        if self.state.offline_demo {
+            return self.update_snapshot();
+        }
         if !self.begin_update_check() {
             return self.update_snapshot();
         }
@@ -914,6 +952,10 @@ impl Controller {
     /// Non-blocking check for the native UI: marks `checking` before returning
     /// so the button can show immediate feedback, then finishes on a worker thread.
     pub fn start_update_check(&self) -> Value {
+        if self.state.offline_demo {
+            self.state.update.lock().unwrap().error = "演示模式：不检查更新".to_string();
+            return self.update_snapshot();
+        }
         if !self.begin_update_check() {
             return self.update_snapshot();
         }
@@ -943,6 +985,9 @@ impl Controller {
     }
 
     fn begin_update_apply(&self) -> Result<Option<UpdateAsset>, String> {
+        if self.state.offline_demo {
+            return Err("演示模式：不下载或安装更新".to_string());
+        }
         let asset = self.state.update_asset.lock().unwrap().clone();
         let state = &self.state;
         let mut update = state.update.lock().unwrap();
@@ -1064,6 +1109,9 @@ impl Controller {
     // ---------------------------------------------------------- pair/import
 
     pub fn phone_probe(&self, url: &str) -> Result<Value, String> {
+        if self.state.offline_demo {
+            return Err("演示模式：不连接手机".to_string());
+        }
         probe(url)
     }
 
@@ -1074,6 +1122,9 @@ impl Controller {
         code: String,
         phone_id: Option<String>,
     ) -> Result<Value, String> {
+        if self.state.offline_demo {
+            return Err("演示模式：不配对手机".to_string());
+        }
         let pin = smsbridge::pin_certificate(&url, 10000).map_err(|e| e.message)?;
         let info = smsbridge::health(&pin.base, Some(&pin.pem), false, 6000)
             .map_err(|e| e.message)?;
@@ -1186,6 +1237,9 @@ impl Controller {
         client_id: String,
         token: String,
     ) -> Result<Value, String> {
+        if self.state.offline_demo {
+            return Err("演示模式：不导入手机凭据".to_string());
+        }
         let pin = smsbridge::pin_certificate(&url, 10000).map_err(|e| e.message)?;
         let who = smsbridge::BridgeClient::new(&pin.base, &client_id, &token, Some(&pin.pem))
             .map_err(|e| e.message)?

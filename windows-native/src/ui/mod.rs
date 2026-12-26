@@ -44,6 +44,9 @@ pub fn test_mode_unavailable_guard(args: &[String]) -> Option<i32> {
 }
 
 pub const WINDOW_TITLE: &str = "Windows SMS Bridge";
+/// `--demo` uses its own caption so it never collides with, or is woken as,
+/// an installed production instance (which looks up the production title).
+pub const DEMO_WINDOW_TITLE: &str = "Windows SMS Bridge - Demo";
 const TOAST_WINDOW_TITLE: &str = "Windows SMS Bridge Toast";
 const TOAST_VIEWPORT_KEY: &str = "windows-sms-bridge-toast";
 const INITIAL_WIDTH: f32 = 1000.0;
@@ -458,27 +461,44 @@ fn paint_toast_card(
     }
     let open_id = ui.scope_id().with(("toast-open", card.id));
     let title_response = ui.interact(title_rect, open_id, Sense::click());
-    let body_response = ui.interact(body_rect, open_id.with("body"), Sense::click());
+    // The body is a second pointer target for the same command, not a second
+    // control: keep it out of the Tab order/accessibility tree so an action is
+    // announced once. The title button describes both title and body.
+    let body_response = ui.interact(body_rect, open_id.with("body"), Sense::CLICK);
     let close_response = ui.interact(
         close_rect,
         ui.scope_id().with(("toast-close", card.id)),
         Sense::click(),
     );
-    if title_response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-        || body_response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-    {
+    title_response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &card.title)
+    });
+    ui.ctx().accesskit_node_builder(title_response.id, |node| {
+        node.set_description(card.body.as_str());
+    });
+    if title_response.has_focus() {
+        design::paint_focus_ring(ui, title_rect, 6.0, accent);
+    }
+    let close_label = tl("关闭通知", "Dismiss notification", "通知を閉じる");
+    close_response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &close_label)
+    });
+    if close_response.has_focus() {
+        design::paint_focus_ring(ui, close_rect, 6.0, accent);
+    }
+    let open_clicked = title_response.clicked() || body_response.clicked();
+    let close_clicked = close_response.clicked();
+    if open_clicked {
+        title_response.request_focus();
         *outcome = Some((card.id, true));
     }
-    if close_response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-    {
+    if close_clicked {
+        close_response.request_focus();
         *outcome = Some((card.id, false));
     }
+    let _ = title_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let _ = body_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let _ = close_response.on_hover_cursor(egui::CursorIcon::PointingHand);
 }
 
 fn phone_entries(snapshot: &Value) -> Vec<(String, String)> {
@@ -896,6 +916,7 @@ struct NativeApp {
     add: AddPhoneState,
     rename_id: Option<String>,
     rename_text: String,
+    focus_rename: bool,
     confirm_delete: Option<String>,
     confirm_clear: bool,
     notice: Option<Notice>,
@@ -930,8 +951,11 @@ struct NativeApp {
     /// User-initiated update work whose outcome still needs a notice.
     pending_update_check: bool,
     pending_update_apply: bool,
-    /// True only for `--test-mode`: no tray, no titlebar writes, no focus.
+    /// True only for the hidden `--test-mode` harness.
     test_mode: bool,
+    /// True only for `--demo`: visible, tray-less, network-less showcase on a
+    /// disposable seed directory; never touches the installed profile.
+    demo_mode: bool,
     #[cfg(feature = "test-control")]
     test_rx: Option<Receiver<test_control::TestCommand>>,
     #[cfg(feature = "test-control")]
@@ -945,13 +969,14 @@ impl NativeApp {
         rx: Receiver<AppEvent>,
         toast_queue: ToastQueue,
         test_mode: bool,
+        demo_mode: bool,
         #[cfg(feature = "test-control")] test_rx: Option<Receiver<test_control::TestCommand>>,
     ) -> Self {
         let tray_events: Arc<std::sync::Mutex<Vec<String>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let frame_activity = Arc::new(AtomicU64::new(0));
         #[cfg(windows)]
-        if !test_mode {
+        if !test_mode && !demo_mode {
             let activity = frame_activity.clone();
             std::thread::spawn(move || {
                 let mut last = 0u64;
@@ -976,7 +1001,7 @@ impl NativeApp {
                 }
             });
         }
-        if !test_mode {
+        if !test_mode && !demo_mode {
             {
                 let queue = tray_events.clone();
                 let repaint_ctx = cc.egui_ctx.clone();
@@ -1030,6 +1055,7 @@ impl NativeApp {
             add: AddPhoneState::default(),
             rename_id: None,
             rename_text: String::new(),
+            focus_rename: false,
             confirm_delete: None,
             confirm_clear: false,
             notice: None,
@@ -1062,6 +1088,7 @@ impl NativeApp {
             pending_update_check: false,
             pending_update_apply: false,
             test_mode,
+            demo_mode,
             #[cfg(feature = "test-control")]
             test_rx,
             #[cfg(feature = "test-control")]
@@ -1146,6 +1173,11 @@ impl NativeApp {
         #[cfg(feature = "test-control")]
         if self.test_mode {
             // Never touch another window's DWM attributes in test mode.
+            return;
+        }
+        if self.demo_mode {
+            // Titlebar helpers find the installed window by its title; the
+            // demo has its own title and must never paint another window.
             return;
         }
         #[cfg(windows)]
@@ -1275,8 +1307,8 @@ impl NativeApp {
     }
 
     fn sync_tray(&mut self) {
-        if self.test_mode {
-            // Test mode never installs a tray icon.
+        if self.test_mode || self.demo_mode {
+            // Test/demo modes never install a tray icon.
             return;
         }
         let signature = self.tray_signature_value();
@@ -1778,6 +1810,7 @@ impl NativeApp {
                 self.page = Page::Main;
                 self.add = AddPhoneState::default();
                 self.rename_id = None;
+                self.focus_rename = false;
                 self.confirm_delete = None;
                 self.confirm_clear = false;
             }
@@ -1888,8 +1921,12 @@ impl NativeApp {
                     self.rename_text = phone["name"].as_str().unwrap_or("").to_string();
                 }
                 self.rename_id = Some(id);
+                // Keyboard/UIA users land directly in the inline editor; the
+                // next frame consumes this once the field actually exists.
+                self.focus_rename = true;
             }
             UiAction::RenameCommit => {
+                self.focus_rename = false;
                 if let Some(id) = self.rename_id.clone() {
                     let name = self.rename_text.trim().to_string();
                     if !name.is_empty() {
@@ -1901,7 +1938,10 @@ impl NativeApp {
                     self.reload();
                 }
             }
-            UiAction::RenameCancel => self.rename_id = None,
+            UiAction::RenameCancel => {
+                self.rename_id = None;
+                self.focus_rename = false;
+            }
             UiAction::DeletePhone(id) => self.confirm_delete = Some(id),
             UiAction::ConfirmDelete => {
                 if let Some(id) = self.confirm_delete.take() {
@@ -2187,7 +2227,13 @@ impl eframe::App for NativeApp {
                 .state
                 .quitting
                 .load(std::sync::atomic::Ordering::Relaxed);
-            if !quitting && close_to_tray {
+            if self.demo_mode {
+                // The demo owns no tray icon, so closing always ends the
+                // disposable window and lets its temporary directory clean up.
+                if !quitting {
+                    self.controller.quit();
+                }
+            } else if !quitting && close_to_tray {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.controller.close_from_ui();
             } else if !quitting {
@@ -2258,12 +2304,26 @@ impl eframe::App for NativeApp {
                             color,
                             1.5,
                         );
-                        ui.add(
+                        let notice_response = ui.add(
                             egui::Label::new(
                                 RichText::new(&text).size(12.5).color(color),
                             )
                             .wrap_mode(egui::TextWrapMode::Wrap),
                         );
+                        // Status feedback is a live region: success is polite,
+                        // errors interrupt assertively and stay until closed.
+                        ui.ctx().accesskit_node_builder(notice_response.id, |node| {
+                            // Label stores its text as the node value; Status
+                            // and Alert take their UIA Name from the label, so
+                            // set it explicitly after refining the role.
+                            node.set_label(text.as_str());
+                            node.set_role(if ok {
+                                egui::Role::Status
+                            } else {
+                                egui::Role::Alert
+                            });
+                        });
+                        design::mark_live(ui, notice_response.id, !ok);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let close_tip = tl("关闭", "Close", "閉じる");
                             if design::icon_button_size(
@@ -2494,6 +2554,9 @@ pub fn run() -> eframe::Result<()> {
             std::process::exit(TEST_CONTROL_UNAVAILABLE_EXIT);
         }
     }
+    if std::env::args().any(|arg| arg == "--demo") {
+        return run_demo_mode();
+    }
     run_production()
 }
 
@@ -2504,7 +2567,7 @@ fn new_app(
     rx: Receiver<AppEvent>,
     toast_queue: ToastQueue,
 ) -> NativeApp {
-    NativeApp::new(cc, controller, rx, toast_queue, false, None)
+    NativeApp::new(cc, controller, rx, toast_queue, false, false, None)
 }
 
 #[cfg(not(feature = "test-control"))]
@@ -2514,7 +2577,7 @@ fn new_app(
     rx: Receiver<AppEvent>,
     toast_queue: ToastQueue,
 ) -> NativeApp {
-    NativeApp::new(cc, controller, rx, toast_queue, false)
+    NativeApp::new(cc, controller, rx, toast_queue, false, false)
 }
 
 /// Production entry point: single instance, tray, startup sync/health/update,
@@ -2681,6 +2744,116 @@ fn run_production() -> eframe::Result<()> {
     )
 }
 
+struct DemoDirGuard(std::path::PathBuf);
+
+impl Drop for DemoDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Visible offline showcase (`windows-native.exe --demo`).
+///
+/// Uses the shipping `NativeApp` and release feature set on a newly created
+/// directory under the system temp folder, seeded through the normal `Store`
+/// API. There is no single-instance mutex, tray, scheduler, startup sync or
+/// update thread, and the controller refuses every phone/update network path.
+/// Closing the window removes the directory. Nothing in `%APPDATA%` or the
+/// installed profile is read or written.
+fn run_demo_mode() -> eframe::Result<()> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "smsbridge-demo-{}-{stamp}",
+        std::process::id()
+    ));
+    if let Err(err) = std::fs::create_dir_all(&dir) {
+        eprintln!("smsbridge: demo_dir_failed: {err}");
+        std::process::exit(2);
+    }
+    let _guard = DemoDirGuard(dir.clone());
+    eprintln!("smsbridge: demo_dir={}", dir.display());
+
+    let mut store = Store::new(&dir);
+    let _demo_phones = crate::core::demo::seed_demo(&mut store);
+    let lang = i18n::resolve_lang(
+        &store.setting_str("lang", "auto"),
+        &i18n::system_locale(),
+    );
+    i18n::set_lang(lang);
+
+    let (tx, rx) = std::sync::mpsc::channel::<AppEvent>();
+    let tx = Arc::new(std::sync::Mutex::new(tx));
+    let repaint_ctx: Arc<std::sync::Mutex<Option<egui::Context>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let repaint_for_sink = repaint_ctx.clone();
+    let sink: EventSink = Arc::new(move |event| {
+        if let Ok(sender) = tx.lock() {
+            let _ = sender.send(event);
+        }
+        if let Ok(guard) = repaint_for_sink.lock() {
+            if let Some(ctx) = guard.as_ref() {
+                ctx.request_repaint();
+            }
+        }
+    });
+
+    let toast_queue: ToastQueue = Arc::new(std::sync::Mutex::new(VecDeque::new()));
+    // NoPlatform makes every host integration (tray/window focus/file dialog/
+    // autostart/update restart) a no-op; the controller's offline flag also
+    // blocks network paths before they can reach Tauri-free TLS/probe code.
+    let platform: Arc<dyn Platform> = Arc::new(crate::platform::NoPlatform);
+    let controller = Arc::new(Controller::offline_demo(
+        dir.clone(),
+        store,
+        sink,
+        platform,
+    ));
+
+    let main_viewport = egui::ViewportBuilder::default()
+        .with_title(DEMO_WINDOW_TITLE)
+        .with_inner_size([INITIAL_WIDTH, INITIAL_HEIGHT])
+        .with_clamp_size_to_monitor_size(true);
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
+        viewport: main_viewport,
+        system_font_fallback: true,
+        ..Default::default()
+    };
+    let repaint_for_app = repaint_ctx.clone();
+    eframe::run_native(
+        DEMO_WINDOW_TITLE,
+        options,
+        Box::new(move |cc| {
+            if let Ok(mut guard) = repaint_for_app.lock() {
+                *guard = Some(cc.egui_ctx.clone());
+            }
+            #[cfg(feature = "test-control")]
+            let app = NativeApp::new(
+                cc,
+                controller,
+                rx,
+                toast_queue.clone(),
+                false,
+                true,
+                None,
+            );
+            #[cfg(not(feature = "test-control"))]
+            let app = NativeApp::new(
+                cc,
+                controller,
+                rx,
+                toast_queue.clone(),
+                false,
+                true,
+            );
+            Ok(Box::new(app))
+        }),
+    )
+}
+
 /// `--test-mode` entry point (only compiled with the `test-control` feature).
 ///
 /// Deliberately skips the single-instance lock, the tray, startup
@@ -2781,6 +2954,7 @@ fn run_test_mode(config: crate::test_control::TestConfig) -> eframe::Result<()> 
                 rx,
                 toast_queue.clone(),
                 true,
+                false,
                 Some(cmd_rx),
             );
             Ok(Box::new(app))

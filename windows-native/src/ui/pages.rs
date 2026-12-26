@@ -355,12 +355,16 @@ impl NativeApp {
                                     p.danger,
                                     1.6,
                                 );
-                                ui.interact(
+                                let warning = ui.interact(
                                     area,
                                     ui.scope_id().with("native-sidebar-warning"),
                                     Sense::hover(),
-                                )
-                                .on_hover_text(error);
+                                );
+                                warning.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::Role::Alert, true, error)
+                                });
+                                design::mark_live(ui, warning.id, true);
+                                warning.on_hover_text(error);
                             } else {
                                 egui::Frame::new()
                                     .fill(p.danger_soft)
@@ -368,7 +372,9 @@ impl NativeApp {
                                     .inner_margin(egui::Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width().max(60.0));
-                                        design::wrapped_label(ui, &p, error, 11.5, p.danger);
+                                        let error_label =
+                                            design::wrapped_label(ui, &p, error, 11.5, p.danger);
+                                        design::mark_live(ui, error_label.id, true);
                                     });
                             }
                         }
@@ -731,7 +737,37 @@ impl NativeApp {
                     from_dx * (1.0 - arrive),
                     arrive,
                 );
+                // Each row opens one conversation. Expose the sender as the
+                // button name and the visible preview/time/unread badge as its
+                // description instead of leaving the painted row anonymous.
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        ui.is_enabled(),
+                        &row.address,
+                    )
+                });
+                let time = short_time(row.last_date);
+                let preview = preview(&row.last_body, 180);
+                let mut description = time;
+                if row.unread > 0 {
+                    description.push_str(&format!(" · {} {}", row.unread, tr("未读")));
+                }
+                if !preview.is_empty() {
+                    description.push_str(" · ");
+                    description.push_str(&preview);
+                }
+                ui.ctx()
+                    .accesskit_node_builder(response.id, |node| {
+                        node.set_description(description.as_str());
+                    });
+                if response.has_focus() {
+                    design::paint_focus_ring(ui, rect.shrink(2.0), 12.0, p.accent);
+                }
                 let clicked = response.clicked();
+                if clicked {
+                    response.request_focus();
+                }
                 let _ = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if clicked {
                     *action = Some(UiAction::OpenConversation(row.address.clone()));
@@ -1083,8 +1119,12 @@ impl NativeApp {
                     if design::icon_button(ui, &p, Icon::Plus, &plus_tip, false).clicked() {
                         *action = Some(UiAction::SetScale(ui_scale + 0.05));
                     }
-                    let (rect, _) =
+                    let (rect, value_response) =
                         ui.allocate_exact_size(Vec2::new(72.0, 30.0), Sense::hover());
+                    let value_text = format!("{} {:.0}%", tr("界面缩放"), ui_scale * 100.0);
+                    value_response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Label, true, value_text.as_str())
+                    });
                     ui.painter().rect_filled(rect, 8.0, p.surface_alt);
                     design::paint_centered_text(
                         ui.painter(),
@@ -1150,8 +1190,9 @@ impl NativeApp {
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                     let before = value;
-                    design::labeled_row(ui, &p, &tr(label), 64.0, 42.0, |ui| {
-                        if design::toggle_switch(ui, &p, value).clicked() {
+                    let visible_label = tr(label);
+                    design::labeled_row(ui, &p, &visible_label, 64.0, 42.0, |ui| {
+                        if design::toggle_switch(ui, &p, value, &visible_label).clicked() {
                             value = !value;
                         }
                     });
@@ -1223,7 +1264,16 @@ impl NativeApp {
                             },
                             &[],
                         );
-                        if design::pill(ui, &p, &label, (current - day).abs() < 1e-6).clicked() {
+                        let accessible_name = format!("{}: {label}", tr("每次同步回溯"));
+                        if design::pill_named(
+                            ui,
+                            &p,
+                            &label,
+                            (current - day).abs() < 1e-6,
+                            &accessible_name,
+                        )
+                        .clicked()
+                        {
                             *action = Some(UiAction::SetSettingNumber("pullDays", day));
                         }
                     }
@@ -1254,7 +1304,16 @@ impl NativeApp {
                         (90.0, i18n::t("90 天", &[])),
                         (365.0, tl("365 天", "365 days", "365日")),
                     ] {
-                        if design::pill(ui, &p, &label, (current - day).abs() < 1e-6).clicked() {
+                        let accessible_name = format!("{}: {label}", tr("本地保留"));
+                        if design::pill_named(
+                            ui,
+                            &p,
+                            &label,
+                            (current - day).abs() < 1e-6,
+                            &accessible_name,
+                        )
+                        .clicked()
+                        {
                             *action = Some(UiAction::SetSettingNumber("keepDays", day));
                         }
                     }
@@ -1314,7 +1373,7 @@ impl NativeApp {
                             .inner_margin(egui::Margin::symmetric(14, 12))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                design::wrapped_label(
+                                let prompt = design::wrapped_label(
                                     ui,
                                     &p,
                                     &tl(
@@ -1325,15 +1384,26 @@ impl NativeApp {
                                     13.0,
                                     p.danger,
                                 );
+                                design::mark_live(ui, prompt.id, true);
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 8.0;
                                     if design::button(ui, &p, &tr("确认"), ButtonKind::Danger)
+                                        .accessible_name(tl(
+                                            "确认清空本地缓存",
+                                            "Confirm clearing local cache",
+                                            "ローカルキャッシュを消去する",
+                                        ))
                                         .clicked()
                                     {
                                         *action = Some(UiAction::ConfirmClear);
                                     }
                                     if design::button(ui, &p, &tr("取消"), ButtonKind::Secondary)
+                                        .accessible_name(tl(
+                                            "取消清空本地缓存",
+                                            "Cancel clearing local cache",
+                                            "ローカルキャッシュの消去をキャンセル",
+                                        ))
                                         .clicked()
                                     {
                                         *action = Some(UiAction::Reload);
@@ -1444,7 +1514,9 @@ impl NativeApp {
         let rename_id = self.rename_id.clone();
         let confirm_delete = self.confirm_delete.clone();
         let mut rename_text = self.rename_text.clone();
+        let mut focus_rename = self.focus_rename;
         let mut manual_add = false;
+        let rename_label = tl("手机名称", "Phone name", "電話の名前");
 
         subpage_scroll(ui, &p, 920.0, appear, |ui| {
             let header_width = ui.available_width();
@@ -1541,19 +1613,29 @@ impl NativeApp {
                             if rename_id.as_deref() == Some(id.as_str()) {
                                 let input_width =
                                     (ui.available_width() - 160.0).clamp(120.0, 320.0);
-                                let _ = design::text_input(
+                                let edit_response = design::text_input(
                                     ui,
                                     &p,
                                     &mut rename_text,
                                     input_width,
                                     "",
+                                    &rename_label,
                                 );
+                                if focus_rename {
+                                    edit_response.request_focus();
+                                    focus_rename = false;
+                                }
                                 if design::button(
                                     ui,
                                     &p,
                                     &tl("保存", "Save", "保存"),
                                     ButtonKind::Primary,
                                 )
+                                .accessible_name(tl(
+                                    "保存手机名称",
+                                    "Save phone name",
+                                    "電話の名前を保存",
+                                ))
                                 .clicked()
                                 {
                                     *action = Some(UiAction::RenameCommit);
@@ -1564,16 +1646,29 @@ impl NativeApp {
                                     &tr("取消"),
                                     ButtonKind::Secondary,
                                 )
+                                .accessible_name(tl(
+                                    "取消重命名",
+                                    "Cancel renaming",
+                                    "名前の変更をキャンセル",
+                                ))
                                 .clicked()
                                 {
                                     *action = Some(UiAction::RenameCancel);
                                 }
                             } else {
                                 let remaining = (ui.available_width() - 18.0).max(60.0);
-                                let (info, _) = ui.allocate_exact_size(
+                                let (info, info_response) = ui.allocate_exact_size(
                                     Vec2::new(remaining, 40.0),
                                     Sense::hover(),
                                 );
+                                let identity = format!("{name} · {url}");
+                                info_response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::Label,
+                                        true,
+                                        identity.as_str(),
+                                    )
+                                });
                                 design::paint_text(
                                     ui.painter(),
                                     Rect::from_min_max(
@@ -1624,7 +1719,9 @@ impl NativeApp {
                                             p.danger,
                                             1.5,
                                         );
-                                        design::wrapped_label(ui, &p, error, 12.2, p.danger);
+                                        let error_label =
+                                            design::wrapped_label(ui, &p, error, 12.2, p.danger);
+                                        design::mark_live(ui, error_label.id, true);
                                     });
                                 });
                         }
@@ -1633,6 +1730,8 @@ impl NativeApp {
                     ui.add_space(12.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                        // Per-device actions repeat for every card; append the
+                        // visible device name so AT can tell the buttons apart.
                         if design::button_with_icon(
                             ui,
                             &p,
@@ -1640,22 +1739,31 @@ impl NativeApp {
                             &tr("立即同步"),
                             ButtonKind::Primary,
                         )
+                        .accessible_name(format!("{}: {name}", tr("立即同步")))
                         .clicked()
                         {
                             *action = Some(UiAction::SyncPhone(id.clone()));
                         }
-                        if design::button(ui, &p, &tr("重命名"), ButtonKind::Secondary).clicked() {
+                        if design::button(ui, &p, &tr("重命名"), ButtonKind::Secondary)
+                            .accessible_name(format!("{}: {name}", tr("重命名")))
+                            .clicked()
+                        {
                             *action = Some(UiAction::RenameStart(id.clone()));
                         }
-                        if design::button(ui, &p, &tr("测试连接"), ButtonKind::Secondary).clicked()
+                        if design::button(ui, &p, &tr("测试连接"), ButtonKind::Secondary)
+                            .accessible_name(format!("{}: {name}", tr("测试连接")))
+                            .clicked()
                         {
                             *action = Some(UiAction::HealthCheck(id.clone()));
                         }
-                        if design::button(ui, &p, &tr("重新配对"), ButtonKind::Secondary).clicked()
+                        if design::button(ui, &p, &tr("重新配对"), ButtonKind::Secondary)
+                            .accessible_name(format!("{}: {name}", tr("重新配对")))
+                            .clicked()
                         {
                             *action = Some(UiAction::StartRepair(id.clone()));
                         }
                         if design::button(ui, &p, &tr("删除这台手机"), ButtonKind::DangerGhost)
+                            .accessible_name(format!("{}: {name}", tr("删除这台手机")))
                             .clicked()
                         {
                             *action = Some(UiAction::DeletePhone(id.clone()));
@@ -1677,7 +1785,7 @@ impl NativeApp {
                                         Vec2::new(row_width, 34.0),
                                         Layout::left_to_right(Align::Center),
                                         |ui| {
-                                            ui.add(egui::Label::new(
+                                            let prompt = ui.add(egui::Label::new(
                                                 RichText::new(tl(
                                                     "确认删除这台手机？",
                                                     "Remove this phone?",
@@ -1686,6 +1794,7 @@ impl NativeApp {
                                                 .size(13.0)
                                                 .color(p.danger),
                                             ));
+                                            design::mark_live(ui, prompt.id, true);
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
@@ -1696,6 +1805,14 @@ impl NativeApp {
                                                         &tr("取消"),
                                                         ButtonKind::Secondary,
                                                     )
+                                                    .accessible_name(format!(
+                                                        "{}: {name}",
+                                                        tl(
+                                                            "取消删除",
+                                                            "Cancel removal",
+                                                            "削除をキャンセル",
+                                                        )
+                                                    ))
                                                     .clicked()
                                                     {
                                                         *action = Some(UiAction::CancelDelete);
@@ -1706,6 +1823,14 @@ impl NativeApp {
                                                         &tr("确认"),
                                                         ButtonKind::Danger,
                                                     )
+                                                    .accessible_name(format!(
+                                                        "{}: {name}",
+                                                        tl(
+                                                            "确认删除手机",
+                                                            "Confirm removing phone",
+                                                            "携帯電話の削除を確認",
+                                                        )
+                                                    ))
                                                     .clicked()
                                                     {
                                                         *action = Some(UiAction::ConfirmDelete);
@@ -1722,6 +1847,7 @@ impl NativeApp {
         });
 
         self.rename_text = rename_text;
+        self.focus_rename = focus_rename;
         if manual_add {
             self.reset_add();
             self.page = Page::AddPhone;
@@ -1770,38 +1896,56 @@ impl NativeApp {
                 }
 
                 let field_width = (ui.available_width() - 16.0).clamp(180.0, 520.0);
+                let name_label = tl("名称", "Name", "名前");
                 ui.add(egui::Label::new(
-                    RichText::new(tl("名称", "Name", "名前"))
-                        .size(12.3)
-                        .color(p.muted),
+                    RichText::new(&name_label).size(12.3).color(p.muted),
                 ));
                 ui.add_space(4.0);
-                let _ = design::text_input(ui, &p, &mut self.add.name, field_width, "");
+                let _ = design::text_input(
+                    ui,
+                    &p,
+                    &mut self.add.name,
+                    field_width,
+                    "",
+                    &name_label,
+                );
                 ui.add_space(12.0);
 
+                let address_label = tl("地址", "Address", "アドレス");
                 ui.add(egui::Label::new(
-                    RichText::new(tl("地址", "Address", "アドレス"))
-                        .size(12.3)
-                        .color(p.muted),
+                    RichText::new(&address_label).size(12.3).color(p.muted),
                 ));
                 ui.add_space(4.0);
-                let _ = design::text_input(ui, &p, &mut self.add.url, field_width, "");
+                let _ = design::text_input(
+                    ui,
+                    &p,
+                    &mut self.add.url,
+                    field_width,
+                    "",
+                    &address_label,
+                );
                 ui.add_space(12.0);
 
                 match self.add.tab {
                     AddTab::Code => {
+                        let code_label = tr("6 位配对码（5 分钟内有效）");
                         ui.add(egui::Label::new(
-                            RichText::new(tr("6 位配对码（5 分钟内有效）"))
-                                .size(12.3)
-                                .color(p.muted),
+                            RichText::new(&code_label).size(12.3).color(p.muted),
                         ));
                         ui.add_space(4.0);
-                        let _ =
-                            design::text_input(ui, &p, &mut self.add.code, 200.0, "123456");
+                        let _ = design::text_input(
+                            ui,
+                            &p,
+                            &mut self.add.code,
+                            200.0,
+                            "123456",
+                            &code_label,
+                        );
                     }
                     AddTab::Import => {
+                        let client_label = "client_id".to_string();
                         ui.add(egui::Label::new(
-                            RichText::new("client_id").size(12.3).color(p.muted),
+                            RichText::new(&client_label).size(12.3).color(p.muted),
                         ));
                         ui.add_space(4.0);
                         let _ = design::text_input(
@@ -1810,14 +1954,22 @@ impl NativeApp {
                             &mut self.add.client_id,
                             field_width,
                             "",
+                            &client_label,
                         );
                         ui.add_space(12.0);
+                        let token_label = "token".to_string();
                         ui.add(egui::Label::new(
-                            RichText::new("token").size(12.3).color(p.muted),
+                            RichText::new(&token_label).size(12.3).color(p.muted),
                         ));
                         ui.add_space(4.0);
-                        let _ =
-                            design::text_input(ui, &p, &mut self.add.token, field_width, "");
+                        let _ = design::text_input(
+                            ui,
+                            &p,
+                            &mut self.add.token,
+                            field_width,
+                            "",
+                            &token_label,
+                        );
                     }
                 }
 
@@ -1875,7 +2027,10 @@ impl NativeApp {
                                         foreground,
                                         1.5,
                                     );
-                                    design::wrapped_label(ui, &p, hint, 12.2, foreground);
+                                    let feedback = design::wrapped_label(
+                                        ui, &p, hint, 12.2, foreground,
+                                    );
+                                    design::mark_live(ui, feedback.id, !*ok);
                                 });
                             });
                     });
@@ -1908,6 +2063,8 @@ fn appearance_popover(
 
     let area = egui::Area::new(egui::Id::unique("native-appearance-popover"))
         .order(egui::Order::Foreground)
+        .role(egui::Role::Group)
+        .accessible_name(tl("外观设置", "Appearance settings", "外観設定"))
         .interactable(open)
         .fixed_pos(Pos2::new(x, y))
         .show(ctx, |ui| {
@@ -1950,8 +2107,17 @@ fn appearance_popover(
                         if design::icon_button(ui, p, Icon::Minus, &minus_tip, false).clicked() {
                             *action = Some(UiAction::SetScale(ui_scale - 0.05));
                         }
-                        let (rect, _) =
+                        let (rect, value_response) =
                             ui.allocate_exact_size(Vec2::new(74.0, 32.0), Sense::hover());
+                        let value_text =
+                            format!("{} {:.0}%", tr("界面缩放"), ui_scale * 100.0);
+                        value_response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Label,
+                                true,
+                                value_text.as_str(),
+                            )
+                        });
                         ui.painter().rect_filled(rect, 8.0, p.surface_alt);
                         design::paint_centered_text(
                             ui.painter(),
@@ -2171,6 +2337,30 @@ fn sidebar_row(
             );
         }
     }
+    if key.is_some() {
+        // Sidebar filters are mutually exclusive, persistent choices. The
+        // visible label names them; the existing tooltip carries the count as
+        // the accessible description.
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::RadioButton,
+                ui.is_enabled(),
+                selected,
+                label,
+            )
+        });
+    } else {
+        // Footer entries (Settings, Devices) navigate to another page.
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+        });
+    }
+    if response.has_focus() {
+        design::paint_focus_ring(ui, rect.shrink(1.0), 9.0, p.accent);
+    }
+    if response.clicked() {
+        response.request_focus();
+    }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tooltip)
@@ -2232,6 +2422,18 @@ fn date_range_button(
     );
     design::paint_icon(ui.painter(), icon_rect, Icon::Calendar, muted, 1.6);
     let label = date_range_label(range);
+    // The current range is the visible label; the existing tooltip becomes the
+    // accessible description ("Filter by date"). Opening the popover is a
+    // plain Invoke, so keep it a Button instead of exposing a fake combo box.
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label)
+    });
+    if response.has_focus() {
+        design::paint_focus_ring(ui, rect, 10.0, p.accent);
+    }
+    if response.clicked() {
+        response.request_focus();
+    }
     let galley = ui
         .painter()
         .layout_no_wrap(label, design::font(13.0), ink);
@@ -2283,6 +2485,8 @@ fn date_range_popover(
     let mut chosen = None;
     let area = egui::Area::new(egui::Id::unique("native-date-range-popover"))
         .order(egui::Order::Foreground)
+        .role(egui::Role::Group)
+        .accessible_name(tr("按日期筛选"))
         .interactable(open)
         .fixed_pos(Pos2::new(x, y))
         .show(ctx, |ui| {
@@ -2316,7 +2520,7 @@ fn date_range_popover(
                         let ink = if selected { p.accent } else { p.text };
                         let galley = ui
                             .painter()
-                            .layout_no_wrap(label, design::font(13.0), ink);
+                            .layout_no_wrap(label.clone(), design::font(13.0), ink);
                         ui.painter().galley(
                             Pos2::new(rect.left() + 12.0, rect.center().y - galley.size().y * 0.5),
                             galley,
@@ -2328,6 +2532,20 @@ fn date_range_popover(
                                 Vec2::splat(15.0),
                             );
                             design::paint_icon(ui.painter(), check, Icon::Check, p.accent, 1.8);
+                        }
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::RadioButton,
+                                ui.is_enabled(),
+                                selected,
+                                &label,
+                            )
+                        });
+                        if response.has_focus() {
+                            design::paint_focus_ring(ui, rect, 8.0, p.accent);
+                        }
+                        if response.clicked() {
+                            response.request_focus();
                         }
                         if response
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2366,7 +2584,7 @@ fn paint_date_range_empty(
 ) -> Option<UiAction> {
     let width = ui.available_width().max(1.0);
     let height = ui.available_height().max(1.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let center = rect.center();
     let box_rect = Rect::from_center_size(Pos2::new(center.x, center.y - 42.0), Vec2::splat(56.0));
     ui.painter().rect_filled(box_rect, 16.0, p.surface_alt);
@@ -2385,6 +2603,10 @@ fn paint_date_range_empty(
     );
     let range_text = date_range_label(range);
     let title = i18n::t("{range}没有短信", &[("range", &range_text)]);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, true, title.as_str())
+    });
+    design::mark_live(ui, response.id, false);
     design::paint_centered_text(
         ui.painter(),
         Pos2::new(center.x, center.y + 6.0),
@@ -2429,12 +2651,13 @@ fn search_field(ui: &mut Ui, p: &Palette, text: &mut String, width: f32) -> (boo
                     design::paint_icon(ui.painter(), icon_rect, Icon::Search, p.muted, 1.6);
                     let clear_space = if has_text { 28.0 } else { 0.0 };
                     let edit_width = (ui.available_width() - clear_space).max(30.0);
+                    let search_label = tr("搜索号码或内容");
                     let response = ui.add_sized(
                         [edit_width, 20.0],
                         egui::TextEdit::singleline(text)
                             .frame(egui::Frame::NONE)
                             .hint_text(
-                                RichText::new(tr("搜索号码或内容"))
+                                RichText::new(&search_label)
                                     .size(13.0)
                                     .color(p.faint),
                             )
@@ -2443,6 +2666,10 @@ fn search_field(ui: &mut Ui, p: &Palette, text: &mut String, width: f32) -> (boo
                             .margin(egui::Margin::same(0))
                             .desired_width(edit_width),
                     );
+                    // The glyph and hint are painted decoration; the real
+                    // TextEdit node gets the same visible hint as its name so
+                    // UIA reads "Search number or text" with the current value.
+                    let response = response.accessible_name(search_label);
                     changed = response.changed();
                     edit_response = Some(response);
                     if has_text {
@@ -2457,7 +2684,7 @@ fn search_field(ui: &mut Ui, p: &Palette, text: &mut String, width: f32) -> (boo
                 },
             );
         });
-    let focused = edit_response.map(|r| r.has_focus()).unwrap_or(false);
+    let focused = edit_response.as_ref().map(|r| r.has_focus()).unwrap_or(false);
     let hover_t = ui.ctx().animate_bool_with_time_and_easing(
         frame.response.id.with("hover"),
         frame.response.hovered(),
@@ -2478,16 +2705,25 @@ fn search_field(ui: &mut Ui, p: &Palette, text: &mut String, width: f32) -> (boo
     ui.painter().rect_stroke(
         frame.response.rect,
         10.0,
-        Stroke::new(1.0, border),
+        Stroke::new(if focused { 2.0 } else { 1.0 }, border),
         StrokeKind::Inside,
     );
+    if cleared {
+        // The clear button disappears with the text; hand focus back to the
+        // field instead of dropping it on a removed widget.
+        if let Some(edit) = edit_response.as_ref() {
+            edit.request_focus();
+        }
+    }
     (changed, cleared)
 }
 
 fn paint_empty_state(ui: &mut Ui, p: &Palette, icon: Icon, text: &str) {
     let width = ui.available_width().max(1.0);
     let height = ui.available_height().max(1.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    design::mark_live(ui, response.id, false);
     let center = rect.center();
     let box_rect = Rect::from_center_size(Pos2::new(center.x, center.y - 18.0), Vec2::splat(56.0));
     ui.painter().rect_filled(box_rect, 16.0, p.surface_alt);
@@ -2767,7 +3003,13 @@ struct MessageSelection {
     action: Option<UiAction>,
 }
 
-fn selectable_body(ui: &mut Ui, body: &str, geometry: &MessageRowGeometry, text_color: Color32) -> egui::Response {
+fn selectable_body(
+    ui: &mut Ui,
+    body: &str,
+    geometry: &MessageRowGeometry,
+    text_color: Color32,
+    accessible_name: &str,
+) -> egui::Response {
     let width = (geometry.body_size.x + 4.0).max(1.0);
     let height = geometry.body_size.y.max(1.0);
     let wrap_width = (geometry.body_size.x + 4.0).max(1.0);
@@ -2797,6 +3039,7 @@ fn selectable_body(ui: &mut Ui, body: &str, geometry: &MessageRowGeometry, text_
         .show(ui)
         .response
         .response
+        .accessible_name(accessible_name)
 }
 
 fn message_body_selection(
@@ -2823,10 +3066,17 @@ fn message_body_selection(
     let visible = rect.is_positive() && ui.clip_rect().intersects(rect);
     if !body.is_empty() && visible {
     if body.chars().count() > 1 {
+        let stamp = clock_time(row.get("date").and_then(Value::as_i64).unwrap_or(0));
+        let accessible_name = if outgoing {
+            format!("{} · {} · {}", tr("已发送"), stamp, address)
+        } else {
+            format!("{address} · {stamp}")
+        };
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             ui.set_clip_rect(rect);
             ui.push_id(index, |ui| {
-                let response = selectable_body(ui, body, geometry, text_color);
+                let response =
+                    selectable_body(ui, body, geometry, text_color, &accessible_name);
                 let response = response.interact(Sense::click());
                 let selected = message_edit_selection(ui, &response, body);
                 if let Some(selected) = selected {

@@ -576,6 +576,30 @@ pub enum ButtonKind {
     DangerGhost,
 }
 
+/// High-contrast keyboard focus outline shared by the painted widgets. It is
+/// deliberately drawn outside the control so it never hides its label.
+pub fn paint_focus_ring(ui: &Ui, rect: Rect, corner_radius: f32, color: Color32) {
+    ui.painter().rect_stroke(
+        rect.expand(3.0),
+        corner_radius + 3.0,
+        Stroke::new(2.0, color),
+        StrokeKind::Inside,
+    );
+}
+
+/// Marks an existing text/status node as an AT live region so screen readers
+/// hear notices and errors change without having to hunt for them.
+pub fn mark_live(ui: &Ui, id: egui::Id, assertive: bool) {
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_live(if assertive {
+            egui::accesskit::Live::Assertive
+        } else {
+            egui::accesskit::Live::Polite
+        });
+        node.set_live_atomic();
+    });
+}
+
 pub fn icon_button(ui: &mut Ui, p: &Palette, icon: Icon, tooltip: &str, selected: bool) -> Response {
     icon_button_size(ui, p, icon, 32.0, tooltip, selected)
 }
@@ -612,6 +636,17 @@ pub fn icon_button_size(
     let icon_size = (size * 0.55).clamp(15.0, 19.0);
     let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_size));
     paint_icon(ui.painter(), icon_rect, icon, color, 1.6);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tooltip)
+    });
+    if response.has_focus() {
+        paint_focus_ring(ui, rect, 8.0, p.accent);
+    }
+    if response.clicked() {
+        // Pointer, Enter/Space and an AccessKit Invoke all arrive as `clicked`;
+        // keep visible keyboard focus on the command the user just ran.
+        response.request_focus();
+    }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tooltip)
@@ -739,12 +774,38 @@ fn button_inner(
         rect.center().y - galley.size().y * 0.5 + sink,
     );
     ui.painter().galley(pos, galley, text_color);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+    });
+    if response.has_focus() {
+        let ring = match kind {
+            ButtonKind::Primary => p.accent_text,
+            ButtonKind::Danger => p.danger_text,
+            _ => p.accent,
+        };
+        paint_focus_ring(ui, rect, 9.0, ring);
+    }
+    if response.clicked() {
+        response.request_focus();
+    }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Pill used for single-choice controls (theme, language, sync intervals).
 pub fn pill(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> Response {
-    pill_inner(ui, p, label, selected, None)
+    pill_inner(ui, p, label, selected, None, label)
+}
+
+/// Single-choice pill whose accessible name adds the visible section context
+/// when two groups share an option label (for example "30 天").
+pub fn pill_named(
+    ui: &mut Ui,
+    p: &Palette,
+    label: &str,
+    selected: bool,
+    accessible_name: &str,
+) -> Response {
+    pill_inner(ui, p, label, selected, None, accessible_name)
 }
 
 pub fn pill_width(ui: &Ui, label: &str, swatch: bool) -> f32 {
@@ -754,7 +815,7 @@ pub fn pill_width(ui: &Ui, label: &str, swatch: bool) -> f32 {
 
 /// Pill with a small colour swatch, used for theme selection.
 pub fn theme_pill(ui: &mut Ui, p: &Palette, label: &str, selected: bool, swatch: Color32) -> Response {
-    pill_inner(ui, p, label, selected, Some(swatch))
+    pill_inner(ui, p, label, selected, Some(swatch), label)
 }
 
 fn pill_inner(
@@ -763,6 +824,7 @@ fn pill_inner(
     label: &str,
     selected: bool,
     swatch: Option<Color32>,
+    accessible_name: &str,
 ) -> Response {
     let width = pill_width(ui, label, swatch.is_some());
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
@@ -818,12 +880,26 @@ fn pill_inner(
         rect.center().y - galley.size().y * 0.5,
     );
     ui.painter().galley(pos, galley, text_color);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::RadioButton,
+            ui.is_enabled(),
+            selected,
+            accessible_name,
+        )
+    });
+    if response.has_focus() {
+        paint_focus_ring(ui, rect, 16.0, p.accent);
+    }
+    if response.clicked() {
+        response.request_focus();
+    }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// WinUI-style toggle switch. Returns a response whose `clicked()` flips the
 /// caller-owned value; painting is driven by the passed value.
-pub fn toggle_switch(ui: &mut Ui, p: &Palette, on: bool) -> Response {
+pub fn toggle_switch(ui: &mut Ui, p: &Palette, on: bool, label: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
@@ -866,6 +942,25 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, on: bool) -> Response {
     let knob_radius = 7.0 + 0.6 * press_t;
     ui.painter()
         .circle_filled(Pos2::new(knob_x, rect.center().y), knob_radius, knob_color);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), on, label)
+    });
+    if response.has_focus() {
+        paint_focus_ring(ui, rect, 11.0, p.accent);
+        if on {
+            // On-state tracks share the accent colour with the ring; add a
+            // thin inner ink/ivory line so keyboard focus stays unmistakable.
+            ui.painter().rect_stroke(
+                rect.shrink(1.0),
+                10.0,
+                Stroke::new(1.5, p.accent_text),
+                StrokeKind::Inside,
+            );
+        }
+    }
+    if response.clicked() {
+        response.request_focus();
+    }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -955,6 +1050,7 @@ pub fn text_input(
     value: &mut String,
     width: f32,
     hint: &str,
+    accessible_name: &str,
 ) -> Response {
     let width = width.max(80.0);
     let frame = egui::Frame::new()
@@ -963,7 +1059,7 @@ pub fn text_input(
         .inner_margin(egui::Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width((width - 20.0).max(40.0));
-            ui.add_sized(
+            let edit = ui.add_sized(
                 [ui.available_width(), 20.0],
                 egui::TextEdit::singleline(value)
                     .frame(egui::Frame::NONE)
@@ -972,7 +1068,11 @@ pub fn text_input(
                     .text_color(p.text)
                     .margin(egui::Margin::same(0))
                     .desired_width(f32::INFINITY),
-            )
+            );
+            // egui's TextEdit already exposes the Value pattern, current text
+            // and caret to AccessKit; give it the same visible label a sighted
+            // user reads above the field.
+            edit.accessible_name(accessible_name)
         });
     let focused = frame.inner.has_focus();
     let hover_t = ui.ctx().animate_bool_with_time_and_easing(
@@ -992,10 +1092,11 @@ pub fn text_input(
         p.accent,
         focus_t,
     );
+    let stroke_width = if focused { 2.0 } else { 1.0 };
     ui.painter().rect_stroke(
         frame.response.rect,
         9.0,
-        Stroke::new(1.0, border),
+        Stroke::new(stroke_width, border),
         StrokeKind::Inside,
     );
     frame.inner
@@ -1484,7 +1585,7 @@ mod tests {
             })
         };
         let mut output = paint_frame(&ctx, 0.0, vec![], |ui| {
-            rect.set(toggle_switch(ui, &p, false).rect);
+            rect.set(toggle_switch(ui, &p, false, "开关").rect);
         });
         output.textures_delta.clear();
         let left_x = rect.get().left() + 11.0;
@@ -1492,7 +1593,7 @@ mod tests {
         assert_eq!(knob_of(&output).map(|p| p.x), Some(left_x));
 
         let mut output = paint_frame(&ctx, 0.016, vec![], |ui| {
-            toggle_switch(ui, &p, true);
+            toggle_switch(ui, &p, true, "开关");
         });
         let first_x = knob_of(&output).expect("knob is painted").x;
         assert!(first_x > left_x && first_x < right_x, "knob={first_x}");
@@ -1500,7 +1601,7 @@ mod tests {
 
         for step in 2..=20 {
             output = paint_frame(&ctx, step as f64 * 0.016, vec![], |ui| {
-                toggle_switch(ui, &p, true);
+                toggle_switch(ui, &p, true, "开关");
             });
             let x = knob_of(&output).expect("knob is painted").x;
             if step == 20 {

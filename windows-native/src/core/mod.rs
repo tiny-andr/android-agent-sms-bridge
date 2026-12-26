@@ -6,6 +6,7 @@
 //! toolkit; the controller composes them and the platform shell owns windows.
 
 pub mod autostart;
+pub mod demo;
 pub mod dpapi;
 pub mod export;
 pub mod i18n;
