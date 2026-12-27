@@ -23,8 +23,8 @@ android {
         applicationId = "com.tinyandr.smsbridge"
         minSdk = 34
         targetSdk = 36
-        versionCode = 12
-        versionName = "2.2.5"
+        versionCode = 13
+        versionName = "2.2.6"
     }
 
     signingConfigs {

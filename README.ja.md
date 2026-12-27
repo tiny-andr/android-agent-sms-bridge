@@ -14,13 +14,16 @@ SMS データベースはリクエスト時または新着 SMS の到着時に�
 | [android/client/](android/client/) | 閲覧用 APK：**別の**スマホに入れて、ペアリング済み端末の SMS を読む |
 | [windows-native/](windows-native/) | Windows クライアント（Rust/egui ネイティブ、WebView2 なし）：ペアリング済み端末から同期して閲覧 |
 
-各リリースには役割ごとに名前を付けた 3 つの成果物を添付します。
+各リリースには 3 つの成果物を `<製品名>-v<バージョン>-<プラットフォーム>-<アーキテクチャ>.<拡張子>` の統一命名で添付します。
 
 | 成果物 | 内容 |
 |---|---|
-| `SMSBridge-Server-Android-x.y.z.apk` | SMS API を提供するサーバー側アプリ |
-| `SMSBridge-Client-Android-x.y.z.apk` | 2 台目のスマホ用の閲覧アプリ |
+| `SMSBridge-Server-vx.y.z-android-universal.apk` | SMS API を提供するサーバー側アプリ |
+| `SMSBridge-Client-vx.y.z-android-universal.apk` | 2 台目のスマホ用の閲覧アプリ |
 | `Windows-SMSBridge-Client-Setup-vx.y.z-win-x64.exe` | Windows クライアント |
+
+2 つの Android APK は純粋な Java/Kotlin 製で `lib/` にネイティブ ABI ライブラリを含まないため、アーキテクチャ表記は `android-universal` です。
+Android と Windows のバージョンは異なっていてもよく、共有の `latest.json` がそれぞれのバージョンを持ちます。アプリ内アップデートは、そのバージョンに対応する完全な正規ファイル名の成果物だけを受け付けます。
 
 サーバー側アプリ、閲覧用アプリ、Windows クライアントはすべてこのリポジトリのリリースから自動更新します
 （同じ署名なら上書き更新でき、データは残ります）。
@@ -78,7 +81,7 @@ SMS Bridge は 1 台のスマホで動かし、この APK は**もう 1 台**の
 SMS 権限は不要で、ペアリング済み端末の HTTPS API を読むだけです。
 
 1. インストール：`adb install -r android\client\build\outputs\apk\debug\client-debug.apk`
-   （または Release の `SMSBridge-Client-Android-x.y.z.apk`）
+   （または Release の `SMSBridge-Client-vx.y.z-android-universal.apk`）
 2. サーバー側スマホ：SMS Bridge → **サービスを有効化** → **ペアリング** → 6 桁コードを控える
 3. 閲覧側スマホ：**サーバーをペアリング** → サーバーのアドレス `<サーバー側スマホの IP>:8787`（先頭の `https://` は固定表示）→
    **接続テスト**（証明書フィンガープリントを照合）→ コード入力 → **ペアリングして同期**

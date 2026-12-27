@@ -16,8 +16,9 @@ import java.security.MessageDigest
  *
  *  - read `releases/latest/download/latest.json` (not the GitHub REST API),
  *    every launch, with no persistent throttle;
- *  - read only this app's own entry ([entryKey]) and require the APK name to
- *    match [assetPrefix];
+ *  - read only this app's own entry ([AndroidApp.entryKey]) and require the
+ *    APK name to equal the exact canonical release asset name derived from
+ *    the shared identity and the entry's version;
  *  - fail closed when the entry has no usable SHA-256 or size;
  *  - download from GitHub first, then the mainland mirrors, and verify both
  *    the exact size and SHA-256 before handing the APK to the installer.
@@ -25,8 +26,7 @@ import java.security.MessageDigest
 class UpdateManager(
     private val context: Context,
     private val currentVersion: String,
-    private val entryKey: String,
-    private val assetPrefix: String,
+    private val app: AndroidApp,
 ) {
     private fun dir(): File = File(context.filesDir, "updates").apply { mkdirs() }
 
@@ -34,7 +34,7 @@ class UpdateManager(
     fun check(): UpdateOutcome {
         return try {
             val body = http(UpdateManifest.URL, 8000)
-            UpdateManifest.parse(body, currentVersion, entryKey, assetPrefix)
+            UpdateManifest.parse(body, currentVersion, app)
         } catch (t: Throwable) {
             Log.w(TAG, "check failed: ${t.message}")
             UpdateOutcome(null, t.message ?: "检查更新失败")

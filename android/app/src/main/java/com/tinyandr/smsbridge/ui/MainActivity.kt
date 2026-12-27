@@ -19,6 +19,7 @@ import androidx.core.os.LocaleListCompat
 import com.tinyandr.smsbridge.BuildConfig
 import com.tinyandr.smsbridge.R
 import com.tinyandr.smsbridge.SmsBridge
+import com.tinyandr.smsbridge.updater.AndroidApp
 import com.tinyandr.smsbridge.updater.UpdateManager
 import com.tinyandr.smsbridge.updater.UpdateRelease
 import com.tinyandr.smsbridge.databinding.ActivityMainBinding
@@ -58,8 +59,7 @@ class MainActivity : AppCompatActivity() {
         updater = UpdateManager(
             this,
             BuildConfig.VERSION_NAME,
-            "android",
-            "SMSBridge-Server-Android-"
+            AndroidApp.SERVER
         )
 
         b.swService.setOnCheckedChangeListener { _, checked ->

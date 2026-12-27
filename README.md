@@ -14,13 +14,18 @@ Three apps live in this repository:
 | [android/client/](android/client/) | Reader APK: install it on a **second** phone to read SMS from a paired phone |
 | [windows-native/](windows-native/) | Desktop client (native Rust/egui, no WebView2): syncs and reads from a paired phone |
 
-Each release carries three artifacts, named by role:
+Each release carries three artifacts, all named `<product>-v<version>-<platform>-<architecture>.<extension>`:
 
 | Artifact | What it is |
 |---|---|
-| `SMSBridge-Server-Android-x.y.z.apk` | the bridge app that serves the API |
-| `SMSBridge-Client-Android-x.y.z.apk` | reader app for a second phone |
+| `SMSBridge-Server-vx.y.z-android-universal.apk` | the bridge app that serves the API |
+| `SMSBridge-Client-vx.y.z-android-universal.apk` | reader app for a second phone |
 | `Windows-SMSBridge-Client-Setup-vx.y.z-win-x64.exe` | Windows desktop client |
+
+Both Android APKs are pure Java/Kotlin with no native ABI libraries under `lib/`, so they use the
+`android-universal` label. The Android version can differ from the Windows version in a release;
+the shared `latest.json` records each app's own version, and each updater accepts only its exact
+canonical asset name for that version.
 
 The bridge app, the reader app and the Windows client all update themselves from this
 repository's releases (same signature updates in place).
@@ -78,7 +83,7 @@ The bridge runs on one phone; this APK is installed on **another** phone in the 
 from it. It never needs SMS permission — it only speaks the pinned HTTPS API.
 
 1. Install: `adb install -r android\client\build\outputs\apk\debug\client-debug.apk` (or
-   `SMSBridge-Client-Android-x.y.z.apk` from Releases)
+   `SMSBridge-Client-vx.y.z-android-universal.apk` from Releases)
 2. Server phone: SMS Bridge → **Enable service** → **Pairing** → note the 6-digit code
 3. Reader phone: **Pair server** → server address `<server-phone-ip>:8787` (the `https://` prefix is fixed) → **Test connection**
    (compare the certificate fingerprint) → enter the code → **Pair and sync**

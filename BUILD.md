@@ -173,6 +173,22 @@ on the machine, so only the first one is slow).
 Maven repositories are pre-configured to Aliyun mirrors in `settings.gradle.kts`, so mainland China
 builds work without a proxy.
 
+## Release artifact naming
+
+Every distributed artifact uses `<product>-v<version>-<platform>-<architecture>.<extension>`. Each field is defined once and derived everywhere else:
+
+| Artifact | Canonical filename | Product / platform / architecture source | Version source |
+|---|---|---|---|
+| Android server (phone app serving the API) | `SMSBridge-Server-v<X.Y.Z>-android-universal.apk` | `android/release-identity.json` section `server` | `versionName` in `android/app/build.gradle.kts` |
+| Android reader (second phone) | `SMSBridge-Client-v<X.Y.Z>-android-universal.apk` | `android/release-identity.json` section `client` | `versionName` in `android/client/build.gradle.kts` |
+| Windows desktop client | `Windows-SMSBridge-Client-Setup-v<X.Y.Z>-win-x64.exe` | `windows-native/release-identity.json` | `windows-native/Cargo.toml` |
+
+- `android/release-identity.json` holds each Android app's `entryKey` (`android` / `androidClient`), `product`, `platform`, `architecture` and `extension`. `android/updater/build.gradle.kts` embeds those strings into generated `BuildConfig` fields; `AndroidApp` turns them into the typed identities used by `UpdateManager`/`UpdateManifest`. `scripts/release-artifacts.ps1` reads the same file for `build.ps1` staging and for the `latest.json` generator in `windows-native/scripts/build-native.ps1`. Nothing else spells out an Android release filename.
+- Both APKs are pure Java/Kotlin with no `lib/` native ABI libraries, so their architecture label is `android-universal`. `build.ps1` reads the built APK's `lib/<abi>/` entries before staging and fails if a `universal` identity is paired with a single-ABI package (zero or multiple ABIs qualify). Gradle's own outputs (`app-release.apk`, `client-release.apk`) are internal build products, not release assets.
+- The Android and Windows versions have separate sources and currently align at 2.2.6: Windows `Cargo.toml` is 2.2.6, and both Android modules' `versionName` are 2.2.6 (server `versionCode = 13`, reader `versionCode = 226`). `latest.json` has top-level `version` / `notes` / `asset` for Windows (2.2.6) and separate `android` / `androidClient` entries, each with its own `version` (2.2.6) plus `name`, `size`, `sha256`, `url` measured from the staged APK. Android URLs live under the release tag being published (`v2.2.6`). The generator still allows an Android entry's `version` to lag the Windows version in a future release; it is never overwritten with the Windows version.
+- The Android updaters accept only the exact canonical asset name derived from their own entry's version and the shared identity. Legacy `-Android-<version>` names, a missing or uppercase `v`, uppercase/misplaced tags, a missing or wrong architecture, toolchain ABI aliases, debug-suffixed assets and another version's asset are all rejected; debug builds (`versionName` `x.y.z-debug`) still compare against the numeric release version. The Windows updater is unchanged and accepts only its own canonical `.exe`.
+- `build.ps1 -Android` stages both APKs and, when `dist\latest.json` already describes a staged Windows release, refreshes only its `android` / `androidClient` entries. It never recompiles or rewrites the Windows installer: the existing exe, its `.sha256` sidecar and the top-level `version` / `notes` / `asset` are verified and kept verbatim. `build.ps1 -Android` also removes only the superseded legacy-named local files of the same Android version, after the newly built APK is staged and its hash matches the Gradle output; historical versions stay in `dist\`.
+
 ## Windows client
 
 The desktop app lives in `windows-native/` — a native egui/glow client (single process,
@@ -205,7 +221,13 @@ artifact name; the manifest `version` and PE metadata stay plain numeric. Pass
 `-Notes "..."` to fill the release notes shown in the app; pass
 `-AndroidApk <apk> -AndroidVersion <ver>` and `-AndroidClientApk <apk>
 -AndroidClientVersion <ver>` to also include the Android server and reader APK entries,
-otherwise those entries are omitted. The product token keeps the original
+otherwise those entries are omitted. Those APK paths must already be the canonically named
+files staged in `dist\`; the generator derives each entry's `name`/`url` from
+`android\release-identity.json` and the entry version, measures `size`/`sha256` from the bytes,
+and throws on a legacy-named APK instead of publishing it. `-ManifestOnly` on
+`build-native.ps1` is the Android-only refresh path described above: it writes `latest.json` from
+the already staged Windows exe without invoking Cargo or ISCC and without touching that exe or
+its sidecar. The product token keeps the original
 `Windows-SMSBridge-Client-Setup-` prefix so older installed NSIS updaters (which match
 that prefix and `.exe`) still recognise the new artifact; the new Rust updater accepts
 only the exact canonical filename derived from the shared identity and a numeric
@@ -251,10 +273,14 @@ tagged `vX.Y.Z` and carry all four artifacts, each picked by filename:
 
 | Artifact | Purpose |
 |---|---|
-| `SMSBridge-Server-Android-X.Y.Z.apk` | phone app that serves the API |
-| `SMSBridge-Client-Android-X.Y.Z.apk` | second phone that reads from it |
+| `SMSBridge-Server-vX.Y.Z-android-universal.apk` | phone app that serves the API |
+| `SMSBridge-Client-vX.Y.Z-android-universal.apk` | second phone that reads from it |
 | `Windows-SMSBridge-Client-Setup-vX.Y.Z-win-x64.exe` | Windows desktop client |
 | `latest.json` | static update manifest for the Windows client and both Android apps (generated by `build.ps1` / `build-native.ps1`) |
+
+The Android `X.Y.Z` in those names is each APK's own version and can differ from the Windows
+version in the same release; `latest.json` keeps them separate (`android.version` /
+`androidClient.version` versus the top-level Windows `version`).
 
 The Windows client and both Android apps check for updates on every launch by reading the
 static manifest at

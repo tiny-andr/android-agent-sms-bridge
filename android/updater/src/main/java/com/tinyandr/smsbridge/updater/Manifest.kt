@@ -49,21 +49,28 @@ object UpdateManifest {
         "已暂缓更新到 $version：该版本没有发布安装包大小，无法确认下载完整。请到 $RELEASES_PAGE 手动下载。"
 
     /**
-     * Parse the static manifest and return the entry for [entryKey] when it is
+     * Parse the static manifest and return the entry for [app] when it is
      * newer than [currentVersion]. Returns `UpdateOutcome(null, null)` when the
      * installed version is already current.
+     *
+     * The manifest names a release-channel artifact by its full canonical name
+     * (`<product>-v<entryVersion>-<platform>-<architecture>.<extension>`),
+     * derived from the shared identity in [AndroidApp]. [currentVersion] is
+     * the installed build's version name and may carry the debug build's
+     * `-debug` suffix; the asset name always comes from the manifest entry's
+     * plain numeric release version.
      */
     fun parse(
         text: String,
         currentVersion: String,
-        entryKey: String,
-        assetPrefix: String,
+        app: AndroidApp,
     ): UpdateOutcome {
         val json = try {
             JSONObject(text)
         } catch (t: Throwable) {
             return UpdateOutcome(null, "更新清单不是有效 JSON")
         }
+        val entryKey = app.entryKey
         val entry = json.optJSONObject(entryKey)
             ?: return UpdateOutcome(null, "更新清单缺少 $entryKey 条目")
         val version = if (entry.has("version") && !entry.isNull("version")) {
@@ -72,12 +79,20 @@ object UpdateManifest {
             ""
         }.removePrefix("v")
         if (version.isEmpty()) return UpdateOutcome(null, "发布信息不完整")
+        if (!isReleaseVersion(version)) {
+            return UpdateOutcome(null, "更新清单的版本号不是发布版数字格式")
+        }
+        // Exact, case-sensitive match against the only name this app's
+        // release channel can publish for that version. Legacy names,
+        // misses such as a missing `v` or architecture, toolchain aliases,
+        // debug-suffixed assets and another version's asset are all refused.
+        val expectedName = app.assetName(version)
         val name = entry.optString("name")
-        if (!isApkName(name, assetPrefix)) {
+        if (name != expectedName) {
             return UpdateOutcome(null, "更新清单的 APK 名称不合法")
         }
         val url = entry.optString("url").trim()
-        if (!isReleaseDownloadUrl(url)) {
+        if (!isReleaseDownloadUrl(url, expectedName)) {
             return UpdateOutcome(null, "更新清单的 APK 地址不合法")
         }
         if (compareVersions(version, currentVersion) <= 0) {
@@ -115,10 +130,16 @@ object UpdateManifest {
         return 0
     }
 
-    private fun isApkName(name: String, prefix: String): Boolean =
-        name.startsWith(prefix) && name.endsWith(".apk")
+    /**
+     * Release versions used in artifact names are exactly three numeric
+     * groups (x.y.z). Debug builds append `-debug` to the *installed*
+     * versionName, never to a published asset, so prerelease/build-suffixed
+     * or otherwise decorated manifest versions are not release assets.
+     */
+    private fun isReleaseVersion(version: String): Boolean =
+        version.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+"))
 
-    private fun isReleaseDownloadUrl(url: String): Boolean {
+    private fun isReleaseDownloadUrl(url: String, expectedName: String): Boolean {
         return try {
             val u = URL(url)
             u.protocol.equals("https", ignoreCase = true) &&
@@ -126,7 +147,8 @@ object UpdateManifest {
                 (u.port == -1 || u.port == 443) &&
                 u.userInfo == null &&
                 u.path.startsWith(RELEASE_DOWNLOAD_PREFIX) &&
-                u.path.length > RELEASE_DOWNLOAD_PREFIX.length
+                u.path.length > RELEASE_DOWNLOAD_PREFIX.length &&
+                u.path.endsWith("/$expectedName")
         } catch (t: Throwable) {
             false
         }

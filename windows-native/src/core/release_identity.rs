@@ -102,6 +102,11 @@ mod tests {
             "Windows-SMSBridge-Client-Setup-v2.1.0-win-x64 extra.exe",
             "Windows-SMSBridge-Client-Setup-v2.1.0-win-x64.exe:ads",
             "Windows-SMSBridge-Client-Setup-v2.1.0-win-x64.exe\\..\\evil.exe",
+            // Canonical Android release names share the skeleton but not this
+            // Windows identity, extension or platform/architecture labels.
+            "SMSBridge-Server-v2.2.6-android-universal.apk",
+            "SMSBridge-Client-v2.2.6-android-universal.apk",
+            "SMSBridge-Server-Android-2.2.6.apk",
         ] {
             assert!(!is_canonical_installer_asset_name(bad), "{bad:?}");
         }

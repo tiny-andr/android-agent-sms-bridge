@@ -1,0 +1,16 @@
+{
+  "server": {
+    "entryKey": "android",
+    "product": "SMSBridge-Server",
+    "platform": "android",
+    "architecture": "universal",
+    "extension": "apk"
+  },
+  "client": {
+    "entryKey": "androidClient",
+    "product": "SMSBridge-Client",
+    "platform": "android",
+    "architecture": "universal",
+    "extension": "apk"
+  }
+}

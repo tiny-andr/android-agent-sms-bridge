@@ -17,12 +17,12 @@ class BridgeApiPublicTest {
     @Test
     fun root_returns_app_version_hint() {
         val fake = FakeBridgeBackend()
-        val response = api(fake, "2.2.5").handle(plainRequest("GET", "/"))
+        val response = api(fake, "2.2.6").handle(plainRequest("GET", "/"))
         assertEquals(200, response.status)
         val body = response.json
         assertTrue(body.getBoolean("ok"))
         assertEquals("SmsBridge", body.getString("app"))
-        assertEquals("2.2.5", body.getString("version"))
+        assertEquals("2.2.6", body.getString("version"))
         assertTrue(body.getString("hint").contains("POST /v1/pair"))
         // Public: no auth, rate limit, touch or audit.
         assertTrue(fake.touchCalls.isEmpty())
@@ -44,12 +44,12 @@ class BridgeApiPublicTest {
         fake.events.add(com.tinyandr.smsbridge.data.SmsEvent(2, 11, "10010", 2L, 1, 1, "yo"))
         fake.verificationBlocked = true
 
-        val response = api(fake, "2.2.5").handle(plainRequest("GET", "/v1/health"))
+        val response = api(fake, "2.2.6").handle(plainRequest("GET", "/v1/health"))
         assertEquals(200, response.status)
         val body = response.json
         assertTrue(body.getBoolean("ok"))
         assertEquals("SmsBridge", body.getString("app"))
-        assertEquals("2.2.5", body.getString("version"))
+        assertEquals("2.2.6", body.getString("version"))
         assertEquals("16", body.getString("android"))
         assertEquals(36, body.getInt("sdk"))
         assertEquals("Pixel 9", body.getString("model"))

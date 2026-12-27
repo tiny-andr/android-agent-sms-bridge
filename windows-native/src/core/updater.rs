@@ -901,6 +901,50 @@ mod tests {
     }
 
     #[test]
+    fn shared_manifest_android_entries_do_not_affect_windows_updater() {
+        // The real latest.json is shared with both Android updaters and may
+        // carry Android entries whose version lags the Windows top-level
+        // version. Windows reads only top-level version/notes/asset; stricter
+        // Windows name validation stays limited to its own canonical .exe.
+        let mut value: Value = serde_json::from_str(&sample_manifest("2.2.7")).unwrap();
+        value["android"] = serde_json::json!({
+            "version": "2.2.6",
+            "notes": "android notes that must not leak into the Windows update",
+            "name": "SMSBridge-Server-v2.2.6-android-universal.apk",
+            "size": 12_000_001u64,
+            "sha256": "b".repeat(64),
+            "url": "https://github.com/tiny-andr/android-agent-sms-bridge/releases/download/v2.2.7/SMSBridge-Server-v2.2.6-android-universal.apk"
+        });
+        value["androidClient"] = serde_json::json!({
+            "version": "2.2.6",
+            "notes": "reader notes",
+            "name": "SMSBridge-Client-v2.2.6-android-universal.apk",
+            "size": 6_000_002u64,
+            "sha256": "c".repeat(64),
+            "url": "https://github.com/tiny-andr/android-agent-sms-bridge/releases/download/v2.2.7/SMSBridge-Client-v2.2.6-android-universal.apk"
+        });
+        let text = value.to_string();
+        let found = parse_manifest(&text, "2.2.6").unwrap().unwrap();
+        assert_eq!(found.version, "2.2.7");
+        assert_eq!(found.notes, "fixes");
+        assert_eq!(
+            found.asset.name,
+            "Windows-SMSBridge-Client-Setup-v2.2.7-win-x64.exe"
+        );
+        assert_eq!(found.asset.size, 123);
+        assert_eq!(found.asset.sha256, "a".repeat(64));
+        assert_eq!(parse_manifest(&text, "2.2.7").unwrap(), None);
+
+        // An Android artifact in the Windows asset slot is still refused.
+        let mut cross_wired: Value = serde_json::from_str(&text).unwrap();
+        cross_wired["asset"]["name"] = value["android"]["name"].clone();
+        assert!(parse_manifest(&cross_wired.to_string(), "2.2.6").is_err());
+        let mut android_only: Value = serde_json::from_str(&text).unwrap();
+        android_only.as_object_mut().unwrap().remove("asset");
+        assert!(parse_manifest(&android_only.to_string(), "2.2.6").is_err());
+    }
+
+    #[test]
     fn manifest_rejects_bad_versions_and_non_numeric_or_prerelease_tags() {
         for bad in ["v2.2.7", "2.x.0", "2.2.7-beta", "2..7"] {
             let mut value: Value = serde_json::from_str(&sample_manifest("2.2.7")).unwrap();
@@ -1035,7 +1079,18 @@ mod tests {
         assert!(!is_installer_asset("Windows-SMSBridge-Client-Setup-.exe"));
         assert!(!is_installer_asset("Windows-SMSBridge-Client-Setup-2.1.0.EXE"));
         assert!(!is_installer_asset("Windows SMS Bridge_2.1.0_x64-setup.exe"));
-        assert!(!is_installer_asset("SMSBridge-Server-Android-2.1.0.apk"));
+        // Android release names changed, but they are still never Windows installers.
+        for android in [
+            "SMSBridge-Server-Android-2.1.0.apk",
+            "SMSBridge-Server-v2.2.6-android-universal.apk",
+            "SMSBridge-Client-v2.2.6-android-universal.apk",
+            "SMSBridge-Server-v2.2.7-android-universal.apk",
+        ] {
+            assert!(
+                !is_installer_asset(android),
+                "Android artifact accepted as Windows installer: {android}"
+            );
+        }
     }
 
     #[test]

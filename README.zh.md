@@ -13,13 +13,16 @@
 | [android/client/](android/client/) | 查短信 APK：装在**另一台**手机上，读已配对手机的短信 |
 | [windows-native/](windows-native/) | Windows 桌面端（原生 Rust/egui，无 WebView2）：从已配对的手机同步并阅读 |
 
-每个 Release 带三个产物，按角色命名：
+每个 Release 带三个产物，统一命名为 `<产品名称>-v<版本号>-<平台>-<架构>.<扩展名>`：
 
 | 产物 | 说明 |
 |---|---|
-| `SMSBridge-Server-Android-x.y.z.apk` | 短信桥服务端（提供短信接口） |
-| `SMSBridge-Client-Android-x.y.z.apk` | 查短信客户端（装在第二台手机上） |
+| `SMSBridge-Server-vx.y.z-android-universal.apk` | 短信桥服务端（提供短信接口） |
+| `SMSBridge-Client-vx.y.z-android-universal.apk` | 查短信客户端（装在第二台手机上） |
 | `Windows-SMSBridge-Client-Setup-vx.y.z-win-x64.exe` | Windows 桌面客户端 |
+
+两个 Android APK 都是纯 Java/Kotlin 包，不含 `lib/` 原生 ABI 库，所以架构标签用 `android-universal`。
+Android 与 Windows 的版本号可以不同：共享的 `latest.json` 分别记录各自版本，应用内更新只接受与该版本对应的完整规范资产名。
 
 服务端 App、查短信 App 和 Windows 客户端都从本仓库 Release 自动更新（同签名可原地覆盖升级，数据保留）。
 
@@ -74,7 +77,7 @@ python mcp\smsctl.py otp --days 1        # 只要验证码，正文打码
 手机端的短信桥服务跑在一台手机上，这个 APK 装在**另一台**手机上用来读短信，两边同一个 Wi-Fi 即可。
 
 1. 安装：`adb install -r android\client\build\outputs\apk\debug\client-debug.apk`（或 Release 里的
-   `SMSBridge-Client-Android-x.y.z.apk`）
+   `SMSBridge-Client-vx.y.z-android-universal.apk`）
 2. 服务端手机：短信桥 → **启用服务** → **配对管理** → 记下 6 位配对码（5 分钟、一次性）
 3. 查短信手机：打开 App → **配对服务端** → 服务端地址填 `<服务端手机IP>:8787`（`https://` 已固定）→ 点**测试连接**
    （可核对证书指纹）→ 填配对码 → **配对并同步**

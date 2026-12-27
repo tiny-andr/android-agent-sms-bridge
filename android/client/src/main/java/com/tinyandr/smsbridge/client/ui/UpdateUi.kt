@@ -7,6 +7,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.tinyandr.smsbridge.client.BuildConfig
 import com.tinyandr.smsbridge.client.R
+import com.tinyandr.smsbridge.updater.AndroidApp
 import com.tinyandr.smsbridge.updater.UpdateManager
 import com.tinyandr.smsbridge.updater.UpdateRelease
 
@@ -20,8 +21,7 @@ class UpdateUi(private val activity: AppCompatActivity) {
     private val manager = UpdateManager(
         activity,
         BuildConfig.VERSION_NAME,
-        "androidClient",
-        "SMSBridge-Client-Android-"
+        AndroidApp.CLIENT
     )
     private var checking = false
     private var promptOpen = false

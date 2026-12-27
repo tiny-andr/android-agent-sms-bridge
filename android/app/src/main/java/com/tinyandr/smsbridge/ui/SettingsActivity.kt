@@ -8,6 +8,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.tinyandr.smsbridge.BuildConfig
 import com.tinyandr.smsbridge.R
 import com.tinyandr.smsbridge.SmsBridge
+import com.tinyandr.smsbridge.updater.AndroidApp
 import com.tinyandr.smsbridge.updater.UpdateManager
 import com.tinyandr.smsbridge.databinding.ActivitySettingsBinding
 import com.tinyandr.smsbridge.service.BridgeService
@@ -35,8 +36,7 @@ class SettingsActivity : AppCompatActivity() {
             val outcome = UpdateManager(
                 this,
                 BuildConfig.VERSION_NAME,
-                "android",
-                "SMSBridge-Server-Android-"
+                AndroidApp.SERVER
             ).check()
             runOnUiThread {
                 b.btnCheckUpdate.isEnabled = true

@@ -70,16 +70,18 @@ android\client\build\outputs\apk\debug\client-debug.apk
 gradle -p android :client:assembleRelease --no-daemon
 
 # 或者用仓库根目录的打包脚本，直接落到 dist\
-.\build.ps1 -Reader          # -> dist\SMSBridge-Client-Android-2.2.5.apk
+.\build.ps1 -Reader          # -> dist\SMSBridge-Client-v2.2.6-android-universal.apk
 ```
 
-版本号跟随仓库大版本（当前 `2.2.5`，`versionCode = 225`），与另外两个产物同一 Release 发布：
+Android 版本号跟随仓库大版本（当前 `2.2.6`，reader `versionCode = 226`，服务端 `versionCode = 13`）；Windows 客户端当前同为 `2.2.6`。三个产物同一 Release 发布，共享 `latest.json`（各条目带自己的版本号），文件名统一为 `<产品名称>-v<版本号>-<平台>-<架构>.<扩展名>`：
 
 | 产物 | 说明 |
 |---|---|
-| `SMSBridge-Server-Android-2.2.5.apk` | 服务端 App |
-| `SMSBridge-Client-Android-2.2.5.apk` | 本文档说的查短信客户端 |
-| `Windows-SMSBridge-Client-Setup-2.2.5.exe` | Windows 客户端 |
+| `SMSBridge-Server-v2.2.6-android-universal.apk` | 服务端 App |
+| `SMSBridge-Client-v2.2.6-android-universal.apk` | 本文档说的查短信客户端 |
+| `Windows-SMSBridge-Client-Setup-v2.2.6-win-x64.exe` | Windows 客户端 |
+
+两个 APK 都不含 `lib/` 原生 ABI 库，属于对所有 Android 设备通用的纯 Java/Kotlin 包，因此架构标签是 `android-universal`。产品名、平台、架构只在 `android/release-identity.json` 定义：Gradle 将它编进 updater 的 `BuildConfig`，`scripts/release-artifacts.ps1` 为打包和 `latest.json` 派生同一文件名；应用内更新按清单条目版本精确匹配完整文件名，不再接受旧式 `-Android-<版本>` 前缀。
 
 ## 6. 验证（测试）
 
